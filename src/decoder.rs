@@ -980,7 +980,7 @@ impl Decoder {
         parse_arm(self, program, scope, input)
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_call<'input>(
         &self,
         program: &Program,
@@ -1009,7 +1009,7 @@ impl Decoder {
         ))
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_phantom<'input>(
         &self,
         _program: &Program,
@@ -1019,7 +1019,7 @@ impl Decoder {
         Ok(WithErr::new((Value::PhantomData, input)))
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_fail<'input>(
         &self,
         _program: &Program,
@@ -1034,7 +1034,7 @@ impl Decoder {
             .into())
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_pos<'input>(
         &self,
         _program: &Program,
@@ -1044,7 +1044,7 @@ impl Decoder {
         Ok(WithErr::new((Value::from_pos(input.offset), input)))
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_skip_remainder<'input>(
         &self,
         _program: &Program,
@@ -1055,7 +1055,7 @@ impl Decoder {
         Ok(WithErr::new((Value::UNIT, input)))
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_skip_to<'input>(
         &self,
         program: &Program,
@@ -1091,7 +1091,7 @@ impl Decoder {
         }
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_end_of_input<'input>(
         &self,
         _program: &Program,
@@ -1104,7 +1104,7 @@ impl Decoder {
         }
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_align<'input>(
         &self,
         _program: &Program,
@@ -1122,7 +1122,7 @@ impl Decoder {
         Ok(WithErr::new((Value::UNIT, input)))
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_byte<'input>(
         &self,
         _program: &Program,
@@ -1140,7 +1140,7 @@ impl Decoder {
         }
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_variant<'input>(
         &self,
         program: &Program,
@@ -1154,7 +1154,7 @@ impl Decoder {
             .map(move |(v, input)| (Value::Variant(label.clone(), Box::new(v)), input)))
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_branch<'input>(
         &self,
         program: &Program,
@@ -1172,7 +1172,7 @@ impl Decoder {
             .map(|(v, input)| (Value::Branch(index, Box::new(v)), input)))
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_parallel<'input>(
         &self,
         program: &Program,
@@ -1195,7 +1195,7 @@ impl Decoder {
         Err(DecodeErrorKind::<Value>::fail(scope, input).with_trace("no valid branch"))
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_tuple<'input>(
         &self,
         program: &Program,
@@ -1222,7 +1222,7 @@ impl Decoder {
         .map(|(v, input)| (Value::Tuple(v), input)))
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_sequence<'input>(
         &self,
         program: &Program,
@@ -1249,7 +1249,7 @@ impl Decoder {
         .map(|(v, input)| (Value::Seq(SeqKind::Strict(v)), input)))
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_while<'input>(
         &self,
         program: &Program,
@@ -1281,7 +1281,7 @@ impl Decoder {
         Ok(res.map(|(v, input)| (Value::Seq(v.into()), input)))
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_until<'input>(
         &self,
         program: &Program,
@@ -1315,7 +1315,7 @@ impl Decoder {
         Ok(res.map(|(v, input)| (Value::Seq(v.into()), input)))
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_decode_bytes<'input>(
         &self,
         program: &Program,
@@ -1356,7 +1356,7 @@ impl Decoder {
         )
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_from_view<'input>(
         &self,
         program: &Program,
@@ -1371,7 +1371,7 @@ impl Decoder {
             .map(|(va, _)| (va, input)))
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_let_format<'input>(
         &self,
         program: &Program,
@@ -1389,7 +1389,7 @@ impl Decoder {
         )
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_monad_seq<'input>(
         &self,
         program: &Program,
@@ -1403,7 +1403,7 @@ impl Decoder {
             .join(|(_, input)| Ok(try_with!(db.parse(program, scope, input) => "MonadSeq(rhs)")))
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_for_each<'input>(
         &self,
         program: &Program,
@@ -1433,7 +1433,7 @@ impl Decoder {
         .map(|(v, input)| (Value::Seq(v.into()), input)))
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_repeat_count<'input>(
         &self,
         program: &Program,
@@ -1464,7 +1464,7 @@ impl Decoder {
         .map(|(v, input)| (Value::Seq(v.into()), input)))
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_repeat_between<'input>(
         &self,
         program: &Program,
@@ -1510,7 +1510,7 @@ impl Decoder {
         Ok(res.map(|(v, input)| (Value::Seq(v.into()), input)))
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_maybe<'input>(
         &self,
         program: &Program,
@@ -1532,7 +1532,7 @@ impl Decoder {
         }
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_repeat_until_last<'input>(
         &self,
         program: &Program,
@@ -1562,7 +1562,7 @@ impl Decoder {
         Ok(res.map(|(v, input, _)| (Value::Seq(v.into()), input)))
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_repeat_until_seq<'input>(
         &self,
         program: &Program,
@@ -1593,7 +1593,7 @@ impl Decoder {
         Ok(res.map(|(v, input, _)| (Value::Seq(v.into()), input)))
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_accum_until<'input>(
         &self,
         program: &Program,
@@ -1632,7 +1632,7 @@ impl Decoder {
         )
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_peek<'input>(
         &self,
         program: &Program,
@@ -1645,7 +1645,7 @@ impl Decoder {
         Ok(a.parse(program, scope, input)?.map(|(v, _)| (v, input)))
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_peek_not<'input>(
         &self,
         program: &Program,
@@ -1663,7 +1663,7 @@ impl Decoder {
         }
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_slice<'input>(
         &self,
         program: &Program,
@@ -1690,7 +1690,7 @@ impl Decoder {
         )
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_bits<'input>(
         &self,
         program: &Program,
@@ -1718,7 +1718,7 @@ impl Decoder {
             })
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_with_relative_offset<'input>(
         &self,
         program: &Program,
@@ -1755,7 +1755,7 @@ impl Decoder {
             .map(|(v, _)| (v, input)))
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_map<'input>(
         &self,
         program: &Program,
@@ -1778,7 +1778,7 @@ impl Decoder {
         )
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_where<'input>(
         &self,
         program: &Program,
@@ -1812,7 +1812,7 @@ impl Decoder {
         )
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_compute<'input>(
         &self,
         _program: &Program,
@@ -1828,7 +1828,7 @@ impl Decoder {
         Ok(WithErr::new((v, input)))
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_let<'input>(
         &self,
         program: &Program,
@@ -1847,7 +1847,7 @@ impl Decoder {
         )
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_let_view<'input>(
         &self,
         program: &Program,
@@ -1865,7 +1865,7 @@ impl Decoder {
         )
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_match<'input>(
         &self,
         program: &Program,
@@ -1896,7 +1896,7 @@ impl Decoder {
         }))
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_dynamic_huffman<'input>(
         &self,
         program: &Program,
@@ -1934,7 +1934,7 @@ impl Decoder {
         )
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_apply<'input>(
         &self,
         program: &Program,
@@ -1950,7 +1950,7 @@ impl Decoder {
         )
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_lifted_option_none<'input>(
         &self,
         _program: &Program,
@@ -1963,7 +1963,7 @@ impl Decoder {
         Ok(WithErr::new((Value::Option(None), input)))
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_lifted_option_some<'input>(
         &self,
         program: &Program,
@@ -1978,7 +1978,7 @@ impl Decoder {
         .map(|(v, input)| (Value::Option(Some(Box::new(v))), input)))
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_capture_bytes<'input>(
         &self,
         _program: &Program,
@@ -2014,7 +2014,7 @@ impl Decoder {
         Ok(WithErr::new((Value::Seq(SeqKind::Strict(accum)), input)))
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_read_array<'input>(
         &self,
         program: &Program,
@@ -2043,7 +2043,7 @@ impl Decoder {
         Ok(folded.map(|(accum, _buf)| (Value::Seq(SeqKind::Strict(accum)), input)))
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_reify_view<'input>(
         &self,
         _program: &Program,
@@ -2063,7 +2063,7 @@ impl Decoder {
     }
 
     #[cfg(feature = "format_enforce")]
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_enforce<'input>(
         &self,
         program: &Program,
@@ -2083,7 +2083,7 @@ impl Decoder {
         }
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_permit<'input>(
         &self,
         program: &Program,
@@ -2109,7 +2109,7 @@ impl Decoder {
         .trace_eval(|| ("Permit(default)", format!("{expr:?}")))?)
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn parse_recursive<'input>(
         &self,
         program: &Program,

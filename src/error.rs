@@ -523,12 +523,32 @@ impl<V: Clone> From<BufferLimitError> for DecodeErrorKind<V> {
     }
 }
 
+/// Copies bytes of `input` from `offset` into a `Vec`, capping the length at
+/// `MAX`.
+fn buffer_window<const MAX: usize>(input: ReadCtxt<'_>) -> Vec<u8> {
+    debug_assert!(
+        input.offset < input.input.len(),
+        "buffer_window: offset {} exceeds input length ({})",
+        input.offset,
+        input.input.len()
+    );
+    let buf = input.remaining();
+    let len = buf.len().min(MAX);
+    buf[..len].to_owned()
+}
+
+impl<A: Clone> DecodeErrorKind<A> {
+    /// Configurable constant that determines the maximm number of bytes we are willing to copy when constructing
+    /// a [`DecodeErrorKind::Fail`] from an arbitrarily-long input-buffer.
+    const MAX_BYTES: usize = 64;
+}
+
 impl DecodeErrorKind<Value> {
     pub fn fail(scope: &Scope<'_>, input: ReadCtxt<'_>) -> DecodeErrorKind<Value> {
         let mut bindings = Vec::new();
         scope.get_bindings(&mut bindings);
         let offset = input.offset;
-        let buffer = input.input.to_owned();
+        let buffer = buffer_window::<{ Self::MAX_BYTES }>(input);
         DecodeErrorKind::Fail {
             message: None,
             bindings,
@@ -556,13 +576,13 @@ impl DecodeErrorKind<ParsedValue> {
     pub fn loc_fail(scope: &LocScope<'_>, input: ReadCtxt<'_>) -> DecodeErrorKind<ParsedValue> {
         let mut bindings = Vec::new();
         scope.get_bindings(&mut bindings);
-        let buffer = input.input.to_owned();
         let offset = input.offset;
+        let buffer = buffer_window::<{ Self::MAX_BYTES }>(input);
         DecodeErrorKind::Fail {
             message: None,
             bindings,
-            buffer,
             offset,
+            buffer,
         }
     }
 
