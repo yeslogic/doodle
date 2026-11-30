@@ -10,7 +10,7 @@ use anyhow::{Result as AResult, anyhow};
 use crate::byte_set::ByteSet;
 use crate::error::{DecodeError, DecodeErrorKind, EvalResultExt as _};
 use crate::fixed::{SpineElem, analyze_fixed_shape};
-use crate::read::{BufferKind, ReadCtxt};
+use crate::read::{BufferKind, ReadCtxt, ReadStream};
 use crate::util::{EResult, WithErr};
 use crate::util::{ErrTrace as _, try_downgrade_error_with};
 use crate::validation::Condition;
@@ -449,10 +449,11 @@ impl Program {
     }
 
     pub fn run<'input>(&self, input: ReadCtxt<'input>) -> DecodeResult<(Value, ReadCtxt<'input>)> {
-        Ok(self.decoders[0]
+        let (v, rest) = self.decoders[0]
             .0
-            .parse(self, &Scope::Empty, input)?
-            .extract_warn())
+            .parse(self, &Scope::Empty, ReadStream::from_ctxt(input))?
+            .extract_warn();
+        Ok((v, rest.into_ctxt()))
     }
 }
 
@@ -913,16 +914,16 @@ type ParseFn = for<'input> fn(
     &Decoder,
     &Program,
     &Scope<'_>,
-    ReadCtxt<'input>,
-) -> EDecodeResult<(Value, ReadCtxt<'input>)>;
+    ReadStream<'input>,
+) -> EDecodeResult<(Value, ReadStream<'input>)>;
 
 impl Decoder {
     pub fn parse<'input>(
         &self,
         program: &Program,
         scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         // Selecting the arm's function and calling it once keeps this frame small: every
         // recursive decode passes through it, and a `match` that called each function
         // directly would reserve a separate result slot per arm in unoptimized builds.
@@ -985,8 +986,8 @@ impl Decoder {
         &self,
         program: &Program,
         scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let Decoder::Call(n, es, vs) = self else {
             unreachable!()
         };
@@ -1014,8 +1015,8 @@ impl Decoder {
         &self,
         _program: &Program,
         _scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         Ok(WithErr::new((Value::PhantomData, input)))
     }
 
@@ -1024,8 +1025,8 @@ impl Decoder {
         &self,
         _program: &Program,
         scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let Decoder::Fail(message) = self else {
             unreachable!("parse_fail called on {self:?}")
         };
@@ -1039,9 +1040,9 @@ impl Decoder {
         &self,
         _program: &Program,
         _scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
-        Ok(WithErr::new((Value::from_pos(input.offset), input)))
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
+        Ok(WithErr::new((Value::from_pos(input.offset()), input)))
     }
 
     #[cfg_attr(debug_assertions, inline(never))]
@@ -1049,8 +1050,8 @@ impl Decoder {
         &self,
         _program: &Program,
         _scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let input = input.skip_remainder();
         Ok(WithErr::new((Value::UNIT, input)))
     }
@@ -1060,20 +1061,20 @@ impl Decoder {
         &self,
         program: &Program,
         scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let Decoder::SkipTo(d) = self else {
             unreachable!()
         };
         // As in `parse_parallel`: inside a recursive decoder, hitting the recursion limit
         // rejects the input; outside one it only rules out the current offset.
         let limit_is_fatal = recursion_depth() > 0;
-        let start = input.offset;
+        let start = input.offset();
         let mut input = input;
         loop {
             match d.parse(program, scope, input) {
                 Ok(p) => {
-                    let skipped = input.offset - start;
+                    let skipped = input.offset() - start;
                     return Ok(
                         p.map(|(v, rest)| (Value::Tuple(vec![Value::from_pos(skipped), v]), rest))
                     );
@@ -1096,11 +1097,11 @@ impl Decoder {
         &self,
         _program: &Program,
         _scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         match input.read_byte() {
             None => Ok(WithErr::new((Value::UNIT, input))),
-            Some((b, _)) => Err(input.kind.trailing(b, input.offset).into()),
+            Some((b, _)) => Err(input.kind().trailing(b, input.offset()).into()),
         }
     }
 
@@ -1109,16 +1110,16 @@ impl Decoder {
         &self,
         _program: &Program,
         _scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let Decoder::Align(n) = self else {
             unreachable!()
         };
         let n = n.get();
-        let skip = (n - (input.offset % n)) % n;
+        let skip = (n - (input.offset() % n)) % n;
         let (_, input) = input
             .split_at(skip)
-            .ok_or(input.kind.overrun(skip, input.offset))?;
+            .ok_or(input.kind().overrun(skip, input.offset()))?;
         Ok(WithErr::new((Value::UNIT, input)))
     }
 
@@ -1127,16 +1128,18 @@ impl Decoder {
         &self,
         _program: &Program,
         _scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let Decoder::Byte(bs) = self else {
             unreachable!()
         };
-        let (b, input) = input.read_byte().ok_or(input.kind.overbyte(input.offset))?;
+        let (b, input) = input
+            .read_byte()
+            .ok_or(input.kind().overbyte(input.offset()))?;
         if bs.contains(b) {
             Ok(WithErr::new((Value::U8(b), input)))
         } else {
-            Err(DecodeErrorKind::unexpected(b, *bs, input.offset).into())
+            Err(DecodeErrorKind::unexpected(b, *bs, input.offset()).into())
         }
     }
 
@@ -1145,8 +1148,8 @@ impl Decoder {
         &self,
         program: &Program,
         scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let Decoder::Variant(label, d) = self else {
             unreachable!()
         };
@@ -1159,13 +1162,13 @@ impl Decoder {
         &self,
         program: &Program,
         scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let Decoder::Branch(tree, branches) = self else {
             unreachable!()
         };
         let index = tree.matches(input).ok_or(DecodeErrorKind::NoValidBranch {
-            offset: input.offset,
+            offset: input.offset(),
         })?;
         let d = &branches[index];
         Ok(d.parse(program, scope, input)?
@@ -1177,8 +1180,8 @@ impl Decoder {
         &self,
         program: &Program,
         scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let Decoder::Parallel(branches) = self else {
             unreachable!()
         };
@@ -1200,8 +1203,8 @@ impl Decoder {
         &self,
         program: &Program,
         scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let Decoder::Tuple(fields) = self else {
             unreachable!()
         };
@@ -1227,8 +1230,8 @@ impl Decoder {
         &self,
         program: &Program,
         scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let Decoder::Sequence(decs) = self else {
             unreachable!()
         };
@@ -1254,15 +1257,15 @@ impl Decoder {
         &self,
         program: &Program,
         scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let Decoder::While(tree, a) = self else {
             unreachable!()
         };
         let mut input = input;
         let mut res = WithErr::new((Vec::new(), input));
         while try_with!(tree.matches(input).ok_or(DecodeErrorKind::NoValidBranch {
-            offset: input.offset,
+            offset: input.offset(),
         }) => ("While(matchtree)", res.as_ref().0.len()))
             == 0
         {
@@ -1286,8 +1289,8 @@ impl Decoder {
         &self,
         program: &Program,
         scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let Decoder::Until(tree, a) = self else {
             unreachable!()
         };
@@ -1305,7 +1308,7 @@ impl Decoder {
             })?;
             let input = res.as_ref().1;
             if try_with!(tree.matches(input).ok_or(DecodeErrorKind::NoValidBranch {
-                offset: input.offset,
+                offset: input.offset(),
             }) => ("Until(matchtree)", res.as_ref().0.len()))
                 == 0
             {
@@ -1320,8 +1323,8 @@ impl Decoder {
         &self,
         program: &Program,
         scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let Decoder::DecodeBytes(bytes, a) = self else {
             unreachable!()
         };
@@ -1335,7 +1338,7 @@ impl Decoder {
                 .map(|v| v.get_as_u8())
                 .collect::<Vec<u8>>()
         };
-        let new_input = ReadCtxt::from_value(&bytes);
+        let new_input = ReadStream::from_value(&bytes);
         try_with!(a.parse(program, scope, new_input) => ("DecodeBytes", bytes.len())).join(
             |(va, rem_input)| {
                 // FIXME: trailing bytes here are reported as a warning embedded in an
@@ -1347,7 +1350,7 @@ impl Decoder {
                 // result. Tracked in a separate issue (see git issue tracker).
                 Ok(match rem_input.read_byte() {
                     Some((b, _)) => {
-                        let err = rem_input.kind.trailing(b, rem_input.offset).into();
+                        let err = rem_input.kind().trailing(b, rem_input.offset()).into();
                         WithErr::with_err((va, input), err)
                     }
                     None => WithErr::new((va, input)),
@@ -1361,8 +1364,8 @@ impl Decoder {
         &self,
         program: &Program,
         scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let Decoder::ParseFromView(v_expr, a) = self else {
             unreachable!()
         };
@@ -1376,8 +1379,8 @@ impl Decoder {
         &self,
         program: &Program,
         scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let Decoder::LetFormat(da, name, db) = self else {
             unreachable!()
         };
@@ -1394,8 +1397,8 @@ impl Decoder {
         &self,
         program: &Program,
         scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let Decoder::MonadSeq(da, db) = self else {
             unreachable!()
         };
@@ -1408,8 +1411,8 @@ impl Decoder {
         &self,
         program: &Program,
         scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let Decoder::ForEach(expr, lbl, a) = self else {
             unreachable!()
         };
@@ -1438,8 +1441,8 @@ impl Decoder {
         &self,
         program: &Program,
         scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let Decoder::RepeatCount(expr, a) = self else {
             unreachable!()
         };
@@ -1469,8 +1472,8 @@ impl Decoder {
         &self,
         program: &Program,
         scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let Decoder::RepeatBetween(reps_left_tree, range, a) = self else {
             unreachable!()
         };
@@ -1481,7 +1484,7 @@ impl Decoder {
             let (v, cur_input) = res.as_ref();
             let reps_left = reps_left_tree.matches(*cur_input).ok_or(
                 DecodeErrorKind::NoValidBranch {
-                    offset: cur_input.offset,
+                    offset: cur_input.offset(),
                 }
                 .with_trace(v.len()),
             )?;
@@ -1490,7 +1493,7 @@ impl Decoder {
                     return Err(DecodeErrorKind::InsufficientRepeats {
                         min,
                         found: v.len(),
-                        offset: cur_input.offset,
+                        offset: cur_input.offset(),
                     }
                     .with_trace("RepeatBetween"));
                 }
@@ -1515,8 +1518,8 @@ impl Decoder {
         &self,
         program: &Program,
         scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let Decoder::Maybe(expr, a) = self else {
             unreachable!()
         };
@@ -1537,8 +1540,8 @@ impl Decoder {
         &self,
         program: &Program,
         scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let Decoder::RepeatUntilLast(expr, a) = self else {
             unreachable!()
         };
@@ -1567,8 +1570,8 @@ impl Decoder {
         &self,
         program: &Program,
         scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let Decoder::RepeatUntilSeq(expr, a) = self else {
             unreachable!()
         };
@@ -1598,8 +1601,8 @@ impl Decoder {
         &self,
         program: &Program,
         scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let Decoder::AccumUntil(f_done, f_update, init, _vt, a) = self else {
             unreachable!()
         };
@@ -1637,8 +1640,8 @@ impl Decoder {
         &self,
         program: &Program,
         scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let Decoder::Peek(a) = self else {
             unreachable!()
         };
@@ -1650,8 +1653,8 @@ impl Decoder {
         &self,
         program: &Program,
         scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let Decoder::PeekNot(a) = self else {
             unreachable!()
         };
@@ -1668,8 +1671,8 @@ impl Decoder {
         &self,
         program: &Program,
         scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let Decoder::Slice(expr, a) = self else {
             unreachable!()
         };
@@ -1679,11 +1682,11 @@ impl Decoder {
             .trace_eval(|| ("Slice(expr)", format!("{expr:?}")))?;
         let (mut slice, input) = input.split_at(size).ok_or(
             input
-                .kind
-                .overrun(size, input.offset)
+                .kind()
+                .overrun(size, input.offset())
                 .with_trace(("Slice(create)", format!("{:?}->{size}", expr))),
         )?;
-        slice.kind &= BufferKind::Slice;
+        slice.mark_kind(BufferKind::Slice);
         Ok(
             try_with!(a.parse(program, scope, slice) => ("Slice(parse)", format!("{:?}", a)))
                 .map(|(v, _)| (v, input)),
@@ -1695,27 +1698,15 @@ impl Decoder {
         &self,
         program: &Program,
         scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let Decoder::Bits(a) = self else {
             unreachable!()
         };
-        // FIXME - copying the entire buffer as bits feels inefficient, we should measure performance and see if there is a better alternative
-        let mut bits = Vec::with_capacity(input.remaining().len() * 8);
-        for b in input.remaining() {
-            for i in 0..8 {
-                bits.push((b & (1 << i)) >> i);
-            }
-        }
-        try_with!(a.parse(program, scope, ReadCtxt::new(&bits)) => ("Bits(parse)", format!("{a:?}")))
-            .join(|(v, bits)| {
-                let bytes_remain = bits.remaining().len() >> 3;
-                let bytes_read = input.remaining().len() - bytes_remain;
-                let (_, input) = input
-                    .split_at(bytes_read)
-                    .ok_or(input.kind.overrun(bytes_read, input.offset))?;
-                Ok(WithErr::new((v, input)))
-            })
+        Ok(
+            try_with!(a.parse(program, scope, input.enter_bits()) => ("Bits(parse)", format!("{a:?}")))
+                .map(|(v, bits)| (v, ReadStream::exit_bits(input, bits))),
+        )
     }
 
     #[cfg_attr(debug_assertions, inline(never))]
@@ -1723,8 +1714,8 @@ impl Decoder {
         &self,
         program: &Program,
         scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let Decoder::WithRelativeOffset(base_addr, expr, a) = self else {
             unreachable!()
         };
@@ -1741,14 +1732,14 @@ impl Decoder {
         // small, wrapped-around (and spuriously valid-looking) offset instead of failing.
         let abs_offset = base.checked_add(offset).ok_or_else(|| {
             input
-                .kind
+                .kind()
                 .offset_overflow(base, offset)
                 .with_trace("WithRelativeOffset(seek)")
         })?;
         let seek_input = input.seek_to(abs_offset).ok_or(
             input
-                .kind
-                .bad_seek(abs_offset, input.input.len())
+                .kind()
+                .bad_seek(abs_offset, input.len())
                 .with_trace("WithRelativeOffset(seek)"),
         )?;
         Ok(try_with!(a.parse(program, scope, seek_input) => ("WithRelativeOffset(parse)", format!("{a:?}")))
@@ -1760,8 +1751,8 @@ impl Decoder {
         &self,
         program: &Program,
         scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let Decoder::Map(d, expr) = self else {
             unreachable!()
         };
@@ -1783,8 +1774,8 @@ impl Decoder {
         &self,
         program: &Program,
         scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let Decoder::Where(d, cond) = self else {
             unreachable!()
         };
@@ -1817,8 +1808,8 @@ impl Decoder {
         &self,
         _program: &Program,
         scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let Decoder::Compute(expr) = self else {
             unreachable!()
         };
@@ -1833,8 +1824,8 @@ impl Decoder {
         &self,
         program: &Program,
         scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let Decoder::Let(name, expr, d) = self else {
             unreachable!()
         };
@@ -1852,13 +1843,13 @@ impl Decoder {
         &self,
         program: &Program,
         scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let Decoder::LetView(name, d) = self else {
             unreachable!()
         };
         let mut view = input;
-        view.kind &= BufferKind::View;
+        view.mark_kind(BufferKind::View);
         let let_scope = ViewScope::new(scope, name, view);
         Ok(
             try_with!(d.parse(program, &Scope::View(let_scope), input) => ("LetView(parse)", name.to_string(), format!("{d:?}"))),
@@ -1870,8 +1861,8 @@ impl Decoder {
         &self,
         program: &Program,
         scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let Decoder::Match(head, branches) = self else {
             unreachable!()
         };
@@ -1901,8 +1892,8 @@ impl Decoder {
         &self,
         program: &Program,
         scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let Decoder::Dynamic(name, DynFormat::Huffman(lengths_expr, opt_values_expr), d) = self
         else {
             unreachable!()
@@ -1939,8 +1930,8 @@ impl Decoder {
         &self,
         program: &Program,
         scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let Decoder::Apply(name) = self else {
             unreachable!()
         };
@@ -1955,8 +1946,8 @@ impl Decoder {
         &self,
         _program: &Program,
         _scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let Decoder::LiftedOption(None) = self else {
             unreachable!()
         };
@@ -1968,8 +1959,8 @@ impl Decoder {
         &self,
         program: &Program,
         scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let Decoder::LiftedOption(Some(dec)) = self else {
             unreachable!()
         };
@@ -1983,8 +1974,8 @@ impl Decoder {
         &self,
         _program: &Program,
         scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let Decoder::CaptureBytes(v_expr, len) = self else {
             unreachable!()
         };
@@ -2000,7 +1991,7 @@ impl Decoder {
         let mut buf = view_window;
         for _ in 0..len {
             let Some((byte, new_buf)) = buf.read_byte() else {
-                return Err(input.kind.overbyte(buf.offset).with_trace((
+                return Err(input.kind().overbyte(buf.offset()).with_trace((
                     "CaptureBytes",
                     format!("len: {len}"),
                     format!("view: {v_expr:?}"),
@@ -2019,8 +2010,8 @@ impl Decoder {
         &self,
         program: &Program,
         scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let Decoder::ReadArray(v_expr, len, kind) = self else {
             unreachable!()
         };
@@ -2048,15 +2039,15 @@ impl Decoder {
         &self,
         _program: &Program,
         scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let Decoder::ReifyView(v_expr) = self else {
             unreachable!()
         };
         let view = try_with!(Self::eval_view_expr(scope, v_expr) => ("ReifyView", format!("view: {v_expr:?}")));
         Ok(WithErr::new((
             Value::View {
-                offset: view.offset,
+                offset: view.offset(),
             },
             input,
         )))
@@ -2068,8 +2059,8 @@ impl Decoder {
         &self,
         program: &Program,
         scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let Decoder::Enforce(a) = self else {
             unreachable!()
         };
@@ -2088,8 +2079,8 @@ impl Decoder {
         &self,
         program: &Program,
         scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let Decoder::Permit(a, expr) = self else {
             unreachable!()
         };
@@ -2114,8 +2105,8 @@ impl Decoder {
         &self,
         program: &Program,
         scope: &Scope<'_>,
-        input: ReadCtxt<'input>,
-    ) -> EDecodeResult<(Value, ReadCtxt<'input>)> {
+        input: ReadStream<'input>,
+    ) -> EDecodeResult<(Value, ReadStream<'input>)> {
         let Decoder::Recursive(level, d) = self else {
             unreachable!()
         };
@@ -2123,14 +2114,14 @@ impl Decoder {
             return Err(DecodeErrorKind::RecursionLimit {
                 level: level.clone(),
                 limit: program.recursion_limit,
-                offset: input.offset,
+                offset: input.offset(),
             }
             .into());
         };
         d.parse(program, scope, input)
     }
     /// Given a `ViewExpr` and a `Scope` to evaluate named views under, returns the appropriate `View`
-    /// (`:= ReadCtxt`).
+    /// (`:= ReadStream`).
     ///
     /// Returns an error if the `ViewExpr` is defined via an offset that overruns the base view.
     ///
@@ -2150,9 +2141,9 @@ impl Decoder {
                 let offset = offset.eval_value(scope)?.try_as_usize()?;
                 let base_view = Self::eval_view_expr(scope, base)?;
                 let Some((_, mut view_window)) = base_view.split_at(offset) else {
-                    return Err(base_view.kind.overrun(offset, base_view.offset).into());
+                    return Err(base_view.kind().overrun(offset, base_view.offset()).into());
                 };
-                view_window.kind &= BufferKind::View;
+                view_window.mark_kind(BufferKind::View);
                 Ok(view_window)
             }
         }
@@ -2161,9 +2152,9 @@ impl Decoder {
 
 fn read_array_elem<'a>(
     program: &'a Program,
-    buf: ReadCtxt<'a>,
+    buf: ReadStream<'a>,
     kind: &ReadArrayKind,
-) -> EDecodeResult<(Value, ReadCtxt<'a>)> {
+) -> EDecodeResult<(Value, ReadStream<'a>)> {
     match kind {
         ReadArrayKind::Base(kind) => Ok(WithErr::new(read_base(buf, *kind)?)),
         ReadArrayKind::Single { elem, .. } => read_spine_elem(program, buf, elem),
@@ -2175,9 +2166,9 @@ fn read_array_elem<'a>(
 /// recursive invocation of the compiled sub-`Decoder` for a `SpineElem::Indirect`'s `FormatRef`.
 fn read_spine_elem<'a>(
     program: &'a Program,
-    buf: ReadCtxt<'a>,
+    buf: ReadStream<'a>,
     elem: &SpineDecoder,
-) -> EDecodeResult<(Value, ReadCtxt<'a>)> {
+) -> EDecodeResult<(Value, ReadStream<'a>)> {
     match elem {
         SpineDecoder::Raw(kind) => Ok(WithErr::new(read_base(buf, *kind)?)),
         SpineDecoder::Indirect { dec } => dec.parse(program, &Scope::Empty, buf),
@@ -2190,9 +2181,9 @@ fn read_spine_elem<'a>(
 /// discarded rather than included in the resulting record, matching `record_fmt::analyze_fixed_shape`.
 fn read_fixed_record<'a>(
     program: &'a Program,
-    buf: ReadCtxt<'a>,
+    buf: ReadStream<'a>,
     fields: &[(Option<Label>, SpineDecoder)],
-) -> EDecodeResult<(Value, ReadCtxt<'a>)> {
+) -> EDecodeResult<(Value, ReadStream<'a>)> {
     let folded = WithErr::fold(
         (Vec::with_capacity(fields.len()), buf),
         fields,
@@ -2208,7 +2199,7 @@ fn read_fixed_record<'a>(
     Ok(folded.map(|(captured, buf)| (Value::Record(captured), buf)))
 }
 
-fn read_base(buf: ReadCtxt<'_>, kind: BaseKind<Endian>) -> DecodeResult<(Value, ReadCtxt<'_>)> {
+fn read_base(buf: ReadStream<'_>, kind: BaseKind<Endian>) -> DecodeResult<(Value, ReadStream<'_>)> {
     buf.read_base(kind)
         .map_err(|e| DecodeErrorKind::from(e).into())
 }
@@ -2490,18 +2481,26 @@ mod tests {
     fn accepts(d: &Decoder, input: &[u8], tail: &[u8], expect: Value) {
         let program = Program::new();
         let (val, remain) = d
-            .parse(&program, &Scope::Empty, ReadCtxt::new(input))
+            .parse(
+                &program,
+                &Scope::Empty,
+                ReadStream::from_ctxt(ReadCtxt::new(input)),
+            )
             .unwrap()
             .into_inner();
         assert_eq!(val, expect);
-        assert_eq!(remain.remaining(), tail);
+        assert_eq!(remain.into_ctxt().remaining(), tail);
     }
 
     fn rejects(d: &Decoder, input: &[u8]) {
         let program = Program::new();
         assert!(
-            d.parse(&program, &Scope::Empty, ReadCtxt::new(input))
-                .is_err()
+            d.parse(
+                &program,
+                &Scope::Empty,
+                ReadStream::from_ctxt(ReadCtxt::new(input))
+            )
+            .is_err()
         );
     }
 
@@ -2536,7 +2535,11 @@ mod tests {
             let d = Compiler::compile_one(&f).unwrap();
             let program = Program::new();
             let err = d
-                .parse(&program, &Scope::Empty, ReadCtxt::new(&[0x00]))
+                .parse(
+                    &program,
+                    &Scope::Empty,
+                    ReadStream::from_ctxt(ReadCtxt::new(&[0x00])),
+                )
                 .expect_err("must fail");
             let shown = err.to_string();
             match message {

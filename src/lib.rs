@@ -13,7 +13,7 @@ use serde::Serialize;
 use crate::bounds::Bounds;
 use crate::byte_set::ByteSet;
 use crate::numeric::core::{Expr as NumExpr, VOID};
-use crate::read::ReadCtxt;
+use crate::read::ReadStream;
 use crate::valuetype::BaseNumType;
 
 pub mod alt;
@@ -4033,7 +4033,7 @@ impl MatchTree {
     /// looking ahead as many bytes as necessary until a definitive index is found or the lookahead limit is reached.
     ///
     /// Returns `None` if not enough lookahead remains to disambiguate multiple candidate indices.
-    fn matches(&self, input: ReadCtxt<'_>) -> Option<usize> {
+    fn matches(&self, input: ReadStream<'_>) -> Option<usize> {
         match input.read_byte() {
             None => self.accept,
             Some((b, input)) => {
@@ -4251,6 +4251,7 @@ impl<'a, T> TypeScope<'a, T> {
 mod test {
     use crate::helper::compute;
     use decoder::Value;
+    use read::ReadCtxt;
 
     use super::*;
 
