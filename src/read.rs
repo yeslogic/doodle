@@ -46,11 +46,21 @@ impl std::ops::BitAndAssign for BufferKind {
     }
 }
 
+/// 'Input buffer' type used in interpreter-mode ([`Decoder`](crate::decoder::Decoder), [`Program`](crate::decoder::Program))
+///
+/// Associated lifetime is the lifetime of the borrowed buffer-data.
 #[derive(Copy, Clone, Serialize)]
 pub struct ReadCtxt<'a> {
+    /// Underlying input bytes
+    ///
+    /// Trailing bytes may be trimmed for slicing purposes, but leading bytes are not dropped as input advances.
     #[serde(skip)]
     pub input: &'a [u8],
+    /// Offset into `input` where the read-cursor currently lies.
+    ///
+    /// Allowed to reach `input.len()`, but any subsequent byte-reads will fail in that position.
     pub offset: usize,
+    /// Provenance marker used to improve specifity of debugging messages
     #[serde(skip)]
     pub kind: BufferKind,
 }
