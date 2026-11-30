@@ -4,7 +4,7 @@ use crate::Label;
 use crate::decoder::{Decoder, Value};
 use crate::error::UnknownVarError;
 use crate::loc_decoder::ParsedValue;
-use crate::read::ReadCtxt;
+use crate::read::ReadStream;
 
 #[derive(Clone, Copy)]
 pub struct VoidScope;
@@ -35,7 +35,7 @@ impl<'a, V: Clone> EvalScope<'a> for GScope<'a, V> {
 }
 
 // REVIEW - do we want a specialized type for holding views?
-pub type View<'a> = ReadCtxt<'a>;
+pub type View<'a> = ReadStream<'a>;
 
 /// The value bound to a name in a scope, as returned by `get_bindings` for
 /// introspection/debugging (e.g. error reporting): either the leaf value itself
@@ -196,7 +196,7 @@ impl<'a, V: Clone> GMultiScope<'a, V> {
         for (name, vv) in self.entries.iter().rev() {
             match vv {
                 ViewOrValue::View(view) => {
-                    bindings.push((name.clone(), ScopeEntry::View(view.offset)))
+                    bindings.push((name.clone(), ScopeEntry::View(view.offset())))
                 }
                 ViewOrValue::Value(value) => {
                     bindings.push((name.clone(), ScopeEntry::Value(value.clone().into_owned())));
@@ -283,7 +283,7 @@ impl<'a, V: Clone> GViewScope<'a, V> {
     fn get_bindings(&self, bindings: &mut Vec<(Label, ScopeEntry<V>)>) {
         bindings.push((
             self.name.to_string().into(),
-            ScopeEntry::View(self.view.offset),
+            ScopeEntry::View(self.view.offset()),
         ));
         self.parent.get_bindings(bindings);
     }

@@ -3,7 +3,7 @@ use crate::decoder::{ArithError, Scope, ScopeEntry, SeqBoundsError, Value};
 use crate::format::FailMsg;
 use crate::loc_decoder::{LocScope, ParsedValue};
 use crate::numeric::core::EvalError as NumExprError;
-use crate::read::{BufferKind, ReadCtxt};
+use crate::read::{BufferKind, ReadStream};
 use crate::{Expr, Label, Pattern};
 
 #[derive(Debug)]
@@ -524,17 +524,15 @@ impl<V: Clone> From<BufferLimitError> for DecodeErrorKind<V> {
 }
 
 /// Copies bytes of `input` from `offset` into a `Vec`, capping the length at
-/// `MAX`.
-fn buffer_window<const MAX: usize>(input: ReadCtxt<'_>) -> Vec<u8> {
+/// `MAX` (see [`ReadStream::snapshot_buffer`] for how this is interpreted in bits-mode).
+fn buffer_window<const MAX: usize>(input: ReadStream<'_>) -> Vec<u8> {
     debug_assert!(
-        input.offset < input.input.len(),
+        input.offset() <= input.len(),
         "buffer_window: offset {} exceeds input length ({})",
-        input.offset,
-        input.input.len()
+        input.offset(),
+        input.len()
     );
-    let buf = input.remaining();
-    let len = buf.len().min(MAX);
-    buf[..len].to_owned()
+    input.snapshot_buffer(Some(MAX))
 }
 
 impl<A: Clone> DecodeErrorKind<A> {
@@ -544,10 +542,10 @@ impl<A: Clone> DecodeErrorKind<A> {
 }
 
 impl DecodeErrorKind<Value> {
-    pub fn fail(scope: &Scope<'_>, input: ReadCtxt<'_>) -> DecodeErrorKind<Value> {
+    pub fn fail(scope: &Scope<'_>, input: ReadStream<'_>) -> DecodeErrorKind<Value> {
         let mut bindings = Vec::new();
         scope.get_bindings(&mut bindings);
-        let offset = input.offset;
+        let offset = input.offset();
         let buffer = buffer_window::<{ Self::MAX_BYTES }>(input);
         DecodeErrorKind::Fail {
             message: None,
@@ -573,10 +571,10 @@ impl DecodeErrorKind<Value> {
 }
 
 impl DecodeErrorKind<ParsedValue> {
-    pub fn loc_fail(scope: &LocScope<'_>, input: ReadCtxt<'_>) -> DecodeErrorKind<ParsedValue> {
+    pub fn loc_fail(scope: &LocScope<'_>, input: ReadStream<'_>) -> DecodeErrorKind<ParsedValue> {
         let mut bindings = Vec::new();
         scope.get_bindings(&mut bindings);
-        let offset = input.offset;
+        let offset = input.offset();
         let buffer = buffer_window::<{ Self::MAX_BYTES }>(input);
         DecodeErrorKind::Fail {
             message: None,
