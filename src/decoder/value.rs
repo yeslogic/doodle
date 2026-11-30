@@ -24,6 +24,21 @@ impl From<NumValue> for Value {
     }
 }
 
+impl Value {
+    /// Wraps a machine-int constant as a `Value::Numeric`, tagged with the `MachineRep`
+    /// implied by its source type (via `TypedConst`'s `From<{u,i}{8,16,32,64}>` impls).
+    ///
+    /// This matches the representation already produced by the `helper::base::i8`/`i16be`/
+    /// `i32be`/`i64be` Format constructors -- see `BASEKIND_EXTENSION.md` for why the
+    /// signed-`BaseKind` read path mirrors rather than replaces that existing path.
+    ///
+    /// Note that for unsigned machine-ints the canonical runtime representation is
+    /// `Value::U8`/`U16`/`U32`/`U64`, not this constructor.
+    pub(crate) fn numeric_const(c: impl Into<TypedConst>) -> Value {
+        Value::Numeric(Rc::new(c.into()))
+    }
+}
+
 /// Maps `core::numeric::StrictValue` to `Value`, returning an error if the value is flagged
 /// as having temporarily overflowed/underflowed its instantaneous NumRep.
 #[cfg_attr(not(feature = "expr_eval_strict_numeric"), expect(dead_code))]
