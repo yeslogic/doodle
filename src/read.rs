@@ -371,6 +371,14 @@ impl<'a> ReadCtxt<'a> {
 
 /// Wrapper around `ReadCtxt<'a>` that stores extra `Decoder`-specific metadata
 /// to avoid duplicating buffers for specialized parses.
+///
+/// In byte-mode, `ctxt` is used exactly as a standalone `ReadCtxt` would be.
+///
+/// In bits-mode, `ctxt.input` is re-sliced to begin at the byte where bits-mode was entered,
+/// and `ctxt.offset` is the bit-level cursor relative to that byte; the upper bound for the
+/// cursor is `ctxt.input.len() * 8 - trim` (see [`BinaryMode::Bits`]). Reusing `ctxt`'s own
+/// fields this way keeps `BinaryMode` to two bytes, so `ReadStream` is only one word larger
+/// than `ReadCtxt`, which matters because it is passed by value through every parse frame.
 #[derive(Debug, Clone, Copy)]
 pub struct ReadStream<'a> {
     /// Internal `ctxt` we are operating on
@@ -384,10 +392,11 @@ enum BinaryMode {
     #[default]
     Bytes,
     Bits {
-        /// bit-level cursor (relative to `ctxt.remaining()`)
-        pos: usize,
-        /// upper-bound for `pos` (relative to `ctxt.remaining()`)
-        end: usize,
+        /// Number of trailing bits (always `< 8`) of the last byte of `ctxt.input` that lie
+        /// beyond the end of this bit-stream, i.e. the cursor bound is `ctxt.input.len() * 8 - trim`.
+        ///
+        /// Nonzero only when a split has ended the stream partway through a byte.
+        trim: u8,
     },
 }
 
@@ -418,12 +427,11 @@ impl<'a> ReadStream<'a> {
     ///
     /// For byte-mode, this will be precisely [`ReadCtxt::offset`]
     ///
-    /// For bits-mode, this will be the number of bit-positions advanced since we entered Bits-mode (`pos`).
+    /// For bits-mode, this will be the number of bit-positions advanced since we entered Bits-mode.
+    ///
+    /// Both are stored in `ctxt.offset`, so this does not need to inspect the mode.
     pub fn offset(&self) -> usize {
-        match self.mode {
-            BinaryMode::Bytes => self.ctxt.offset,
-            BinaryMode::Bits { pos, .. } => pos,
-        }
+        self.ctxt.offset
     }
 
     /// Returns the `BufferKind` of the underlying [`ReadCtxt`].
@@ -442,11 +450,11 @@ impl<'a> ReadStream<'a> {
     ///
     /// For byte-mode, this will be the overall length of [`ReadCtxt::input`]
     ///
-    /// For bits-mode, this will be the recorded max-bit-offset at time of creation (`end`).
+    /// For bits-mode, this will be the max bit-offset, `ctxt.input.len() * 8 - trim`.
     pub fn len(&self) -> usize {
         match self.mode {
             BinaryMode::Bytes => self.ctxt.input.len(),
-            BinaryMode::Bits { end, .. } => end,
+            BinaryMode::Bits { trim } => self.ctxt.input.len() * 8 - trim as usize,
         }
     }
 
@@ -458,26 +466,21 @@ impl<'a> ReadStream<'a> {
                 let (b, ret) = ctxt.read_byte()?;
                 Some((b, Self { ctxt: ret, mode }))
             }
-            BinaryMode::Bits { pos, end } => {
-                if pos < end {
-                    // how many bytes we add to offset to get the correct index
-                    let q = pos / 8;
+            BinaryMode::Bits { .. } => {
+                let pos = ctxt.offset;
+                if pos < self.len() {
+                    // index into `input` of the byte we are reading within
+                    let ix = pos / 8;
                     // which bit we select from the byte in question
                     let r = pos % 8;
 
-                    // index into `input` of the byte we are reading within
-                    let ix = ctxt.offset + q;
+                    let b = (ctxt.input[ix] >> r) & 1;
+                    let ctxt = ReadCtxt {
+                        offset: pos + 1,
+                        ..ctxt
+                    };
 
-                    let b = (ctxt.input[ix] & (1 << r)) >> r;
-                    let new_mode = BinaryMode::Bits { pos: pos + 1, end };
-
-                    Some((
-                        b,
-                        ReadStream {
-                            ctxt,
-                            mode: new_mode,
-                        },
-                    ))
+                    Some((b, ReadStream { ctxt, mode }))
                 } else {
                     None
                 }
@@ -492,12 +495,13 @@ impl<'a> ReadStream<'a> {
         kind: BaseKind<Endian>,
     ) -> Result<(Value, Self), crate::error::BufferLimitError> {
         let ReadStream { ctxt, mode } = self;
+        let pos = ctxt.offset;
         match mode {
             BinaryMode::Bytes => {
                 let (v, ret) = ctxt.read_base(kind)?;
                 Ok((v, Self { ctxt: ret, mode }))
             }
-            BinaryMode::Bits { pos, .. } => match kind {
+            BinaryMode::Bits { .. } => match kind {
                 BaseKind::U8 => {
                     let Some((b, this)) = self.read_byte() else {
                         return Err(ctxt.kind.overbyte(pos));
@@ -655,9 +659,10 @@ impl<'a> ReadStream<'a> {
     ///
     /// Behaves as [`ReadCtxt::split_at`] for byte-mode streams.
     ///
-    /// For bits-mode streams, uses mode-internal fields to virtually bisect `self` following
-    /// the same unit-scaled logic, with the split occuring `n` bit-positiions ahead of
-    /// `pos`. The underlying `ReadCtxt`s held by each half will be unaltered.
+    /// For bits-mode streams, follows the same unit-scaled logic, with the split occuring `n`
+    /// bit-positions ahead of the cursor. The first half's input is cut to the bytes covering its
+    /// last bit, with `trim` recording how much of the final byte lies past the split; the second
+    /// half keeps the original input and bound.
     pub fn split_at(self, n: usize) -> Option<(Self, Self)> {
         let ReadStream { ctxt, mode } = self;
         match mode {
@@ -665,11 +670,27 @@ impl<'a> ReadStream<'a> {
                 let (ctxt0, ctxt1) = ctxt.split_at(n)?;
                 Some((Self { ctxt: ctxt0, mode }, Self { ctxt: ctxt1, mode }))
             }
-            BinaryMode::Bits { pos, end } => {
-                if pos + n <= end {
-                    let mode0 = BinaryMode::Bits { pos, end: pos + n };
-                    let mode1 = BinaryMode::Bits { pos: pos + n, end };
-                    Some((Self { ctxt, mode: mode0 }, Self { ctxt, mode: mode1 }))
+            BinaryMode::Bits { .. } => {
+                let mid = ctxt.offset + n;
+                if mid <= self.len() {
+                    let mid_bytes = mid.div_ceil(8);
+                    let fst = Self {
+                        ctxt: ReadCtxt {
+                            input: &ctxt.input[..mid_bytes],
+                            ..ctxt
+                        },
+                        mode: BinaryMode::Bits {
+                            trim: (mid_bytes * 8 - mid) as u8,
+                        },
+                    };
+                    let snd = Self {
+                        ctxt: ReadCtxt {
+                            offset: mid,
+                            ..ctxt
+                        },
+                        mode,
+                    };
+                    Some((fst, snd))
                 } else {
                     None
                 }
@@ -687,9 +708,9 @@ impl<'a> ReadStream<'a> {
                 ctxt: ctxt.seek_to(n)?,
                 mode,
             }),
-            BinaryMode::Bits { end, .. } => {
-                if n <= end {
-                    let mode = BinaryMode::Bits { pos: n, end };
+            BinaryMode::Bits { .. } => {
+                if n <= self.len() {
+                    let ctxt = ReadCtxt { offset: n, ..ctxt };
                     Some(Self { ctxt, mode })
                 } else {
                     None
@@ -705,8 +726,11 @@ impl<'a> ReadStream<'a> {
                 ctxt: ctxt.skip_remainder(),
                 mode,
             },
-            BinaryMode::Bits { end, .. } => {
-                let mode = BinaryMode::Bits { pos: end, end };
+            BinaryMode::Bits { .. } => {
+                let ctxt = ReadCtxt {
+                    offset: self.len(),
+                    ..ctxt
+                };
                 Self { ctxt, mode }
             }
         }
@@ -721,10 +745,12 @@ impl<'a> ReadStream<'a> {
         let ReadStream { ctxt, mode } = self;
         match mode {
             BinaryMode::Bytes => {
-                let mode = BinaryMode::Bits {
-                    pos: 0,
-                    end: ctxt.remaining().len() * 8,
+                let ctxt = ReadCtxt {
+                    input: ctxt.remaining(),
+                    offset: 0,
+                    ..ctxt
                 };
+                let mode = BinaryMode::Bits { trim: 0 };
                 Self { ctxt, mode }
             }
             BinaryMode::Bits { .. } => {
@@ -734,13 +760,13 @@ impl<'a> ReadStream<'a> {
     }
 
     /// Finishes out a bit-stream and appropriately advances the outer byte-stream it was created from
-    /// by skipping `n` positions where `n := celing(pos / 8)` (taking `pos` from `inner`).
+    /// by skipping `n` positions where `n := celing(pos / 8)` (taking the bit cursor `pos` from `inner`).
     pub fn exit_bits(outer: Self, inner: Self) -> Self {
         debug_assert!(matches!(outer.mode, BinaryMode::Bytes));
         match inner.mode {
             BinaryMode::Bytes => panic!("argument `inner` of exit_bits should not be byte-stream"),
-            BinaryMode::Bits { pos, .. } => {
-                let bytes_read = pos.div_ceil(8);
+            BinaryMode::Bits { .. } => {
+                let bytes_read = inner.ctxt.offset.div_ceil(8);
                 let (_read, rem) = outer
                     .split_at(bytes_read)
                     .expect("bad split_at in exit_bits");
@@ -754,8 +780,8 @@ impl<'a> ReadStream<'a> {
     ///
     /// If `limit` is provided, up to that many bytes will be shown.
     ///
-    /// In bits-mode, whole-bytes are shown instead, either to `end` or to `pos + limit`
-    /// (as number of bits to show).
+    /// In bits-mode, whole-bytes are shown instead, starting from the byte where bits-mode was
+    /// entered, either to the end of the bit-stream or to `pos + limit` (as number of bits to show).
     pub fn snapshot_buffer(self, limit: Option<usize>) -> Vec<u8> {
         let ReadStream { ctxt, mode } = self;
         match mode {
@@ -765,8 +791,9 @@ impl<'a> ReadStream<'a> {
                 let n = limit.map_or(len, |n| len.min(n));
                 slice[..n].to_owned()
             }
-            BinaryMode::Bits { pos, .. } => {
-                let slice = ctxt.remaining();
+            BinaryMode::Bits { .. } => {
+                let pos = ctxt.offset;
+                let slice = ctxt.input;
                 let len = slice.len();
                 let n = limit.map_or(len, |n| len.min((n + pos).div_ceil(8)));
                 slice[..n].to_owned()
@@ -780,7 +807,66 @@ impl<'a> ReadStream<'a> {
         let ReadStream { ctxt, mode } = self;
         match mode {
             BinaryMode::Bytes => ctxt.input.len() - ctxt.offset,
-            BinaryMode::Bits { pos, end } => end - pos,
+            BinaryMode::Bits { trim } => ctxt.input.len() * 8 - trim as usize - ctxt.offset,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Reads every remaining bit of `s` (bits-mode), returning them in order with the final stream.
+    fn drain_bits(mut s: ReadStream<'_>) -> (Vec<u8>, ReadStream<'_>) {
+        let mut out = Vec::new();
+        while let Some((b, rest)) = s.read_byte() {
+            out.push(b);
+            s = rest;
+        }
+        (out, s)
+    }
+
+    #[test]
+    fn bits_mode_split_mid_byte() {
+        // byte 0 = 0b1010_0101 reads LSB-first as 1,0,1,0,0,1,0,1
+        let input = [0xAAu8, 0b1010_0101, 0b0000_0011, 0xBB];
+        let outer = ReadStream::from_value(&input).seek_to(1).unwrap();
+        let bits = outer.enter_bits();
+        assert_eq!(bits.offset(), 0);
+        assert_eq!(bits.len(), 24);
+        assert_eq!(bits.remaining_len(), 24);
+
+        // advance 2 bits, then split 9 bits ahead: ends at bit 11, partway through byte 1
+        let (_, bits) = bits.split_at(2).unwrap();
+        let (fst, snd) = bits.split_at(9).unwrap();
+        assert_eq!((fst.offset(), fst.len(), fst.remaining_len()), (2, 11, 9));
+        assert_eq!((snd.offset(), snd.len(), snd.remaining_len()), (11, 24, 13));
+        assert!(bits.split_at(23).is_none());
+
+        let (fst_bits, fst_end) = drain_bits(fst);
+        assert_eq!(fst_bits, [1, 0, 0, 1, 0, 1, 1, 1, 0]);
+        assert_eq!(fst_end.offset(), 11);
+        let (snd_bits, _) = drain_bits(snd);
+        // rest of byte 1 (0b0000_0011, bits 3..8), then all of 0xBB LSB-first
+        assert_eq!(snd_bits, [0, 0, 0, 0, 0, 1, 1, 0, 1, 1, 1, 0, 1]);
+
+        // seeking stays within the (trimmed) bound
+        assert_eq!(fst.seek_to(11).unwrap().offset(), 11);
+        assert!(fst.seek_to(12).is_none());
+        assert_eq!(fst.skip_remainder().offset(), 11);
+
+        // leaving bits-mode after 11 bits advances the outer stream by 2 bytes
+        let after = ReadStream::exit_bits(outer, fst_end);
+        assert_eq!(after.offset(), 3);
+        assert_eq!(after.read_byte().unwrap().0, 0xBB);
+    }
+
+    #[test]
+    fn read_stream_size() {
+        // `BinaryMode` must stay small enough not to grow `ReadStream` past one word over `ReadCtxt`.
+        assert_eq!(
+            std::mem::size_of::<ReadStream<'_>>(),
+            std::mem::size_of::<ReadCtxt<'_>>() + std::mem::size_of::<usize>()
+        );
     }
 }
