@@ -377,7 +377,7 @@ impl<'a> ReadCtxt<'a> {
 /// In bits-mode, `ctxt.input` is re-sliced to begin at the byte where bits-mode was entered,
 /// and `ctxt.offset` is the bit-level cursor relative to that byte; the upper bound for the
 /// cursor is `ctxt.input.len() * 8 - trim` (see [`BinaryMode::Bits`]). Reusing `ctxt`'s own
-/// fields this way keeps `BinaryMode` to two bytes, so `ReadStream` is only one word larger
+/// fields this way keeps `BinaryMode` to one byte, so `ReadStream` is only one word larger
 /// than `ReadCtxt`, which matters because it is passed by value through every parse frame.
 #[derive(Debug, Clone, Copy)]
 pub struct ReadStream<'a> {
@@ -389,15 +389,55 @@ pub struct ReadStream<'a> {
 
 #[derive(Debug, Clone, Copy, Default)]
 enum BinaryMode {
+    /// Standard mode used for all conventional byte-streams
     #[default]
     Bytes,
+    /// Specialized bit-stream passed as input to parsers within a [`Decoder::Bits`](crate::decoder::Decoder::Bits) context
     Bits {
-        /// Number of trailing bits (always `< 8`) of the last byte of `ctxt.input` that lie
-        /// beyond the end of this bit-stream, i.e. the cursor bound is `ctxt.input.len() * 8 - trim`.
+        /// Number of trailing bits of the last byte of `ctxt.input` that lie beyond the end of the
+        /// associated bit-stream (i.e. the cursor bound is `ctxt.input.len() * 8 - trim`)
         ///
-        /// Nonzero only when a split has ended the stream partway through a byte.
-        trim: u8,
+        /// Typically `0`, except when a [`ReadStream::split_at`] call created a partition-point partway into a byte;
+        /// in that case, the left-partition's `trim` value indicates how many trailing bits of the final byte actually
+        /// belong to the right-partition
+        trim: Trim,
     },
+}
+
+/// A number of bits in `0..8`, as used by [`BinaryMode::Bits`].
+///
+/// Being a fieldless enum, its only valid bit-patterns are `0..=7`, which enforces the `< 8`
+/// invariant in the type and leaves the remaining byte values as a niche: `BinaryMode` stores
+/// `Bytes` in one of them instead of in a separate tag, so it is a single byte.
+///
+/// Converting to an integer is a plain `as` cast, and [`Trim::from_low_bits`] compiles to a mask.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum Trim {
+    T0 = 0,
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+}
+
+impl Trim {
+    /// Returns the `Trim` equal to the low three bits of `n`, i.e. `n % 8`.
+    const fn from_low_bits(n: usize) -> Trim {
+        match n & 7 {
+            0 => Trim::T0,
+            1 => Trim::T1,
+            2 => Trim::T2,
+            3 => Trim::T3,
+            4 => Trim::T4,
+            5 => Trim::T5,
+            6 => Trim::T6,
+            _ => Trim::T7,
+        }
+    }
 }
 
 impl<'a> ReadStream<'a> {
@@ -446,7 +486,7 @@ impl<'a> ReadStream<'a> {
     }
 
     /// Overall length of the buffer (in the mode-depedent unit), which is the largest value we can legally
-    /// advance [`offset`] to.
+    /// advance the internal offset to.
     ///
     /// For byte-mode, this will be the overall length of [`ReadCtxt::input`]
     ///
@@ -680,7 +720,8 @@ impl<'a> ReadStream<'a> {
                             ..ctxt
                         },
                         mode: BinaryMode::Bits {
-                            trim: (mid_bytes * 8 - mid) as u8,
+                            // always in `0..8`, since `mid_bytes` is `mid` rounded up to a byte
+                            trim: Trim::from_low_bits(mid_bytes * 8 - mid),
                         },
                     };
                     let snd = Self {
@@ -741,6 +782,20 @@ impl<'a> ReadStream<'a> {
     /// # Panics
     ///
     /// Panics if already in bits-mode.
+    ///
+    /// # Notes
+    ///
+    /// While in bits-mode, `ctxt.offset` is overloaded to serve as the bit-cursor
+    /// (relative to the byte where bits-mode was entered)
+    ///
+    /// This is how we compute the offset (`self.offset()`) for:
+    ///
+    /// * Values returned by `Decoder::Pos` and `Decoder::ReifyView`
+    /// * The offsets stored in `View` and certain decode-errors
+    /// * How many bytes to advance in the parent, byte-mode view when closing via [`Self::exit_bits`]
+    ///
+    /// This requires us to reslice the inner `ReadCtxt`, trimming leading bytes up to the value
+    /// of `ctxt.offset` before we reset it to `0`.
     pub fn enter_bits(self) -> Self {
         let ReadStream { ctxt, mode } = self;
         match mode {
@@ -750,7 +805,7 @@ impl<'a> ReadStream<'a> {
                     offset: 0,
                     ..ctxt
                 };
-                let mode = BinaryMode::Bits { trim: 0 };
+                let mode = BinaryMode::Bits { trim: Trim::T0 };
                 Self { ctxt, mode }
             }
             BinaryMode::Bits { .. } => {
@@ -862,7 +917,16 @@ mod tests {
     }
 
     #[test]
+    fn trim_from_low_bits() {
+        for n in 0..32usize {
+            assert_eq!(Trim::from_low_bits(n) as usize, n % 8);
+        }
+    }
+
+    #[test]
     fn read_stream_size() {
+        // `Trim`'s unused byte values hold `BinaryMode::Bytes`, so the mode needs no separate tag.
+        assert_eq!(std::mem::size_of::<BinaryMode>(), 1);
         // `BinaryMode` must stay small enough not to grow `ReadStream` past one word over `ReadCtxt`.
         assert_eq!(
             std::mem::size_of::<ReadStream<'_>>(),
