@@ -757,6 +757,77 @@ impl Format {
         self.match_bounds(module).min == 0
     }
 
+    /// Whether parsing `self` can reach a [`Format::Bits`] on the same stream, following calls to
+    /// other levels. A `Bits` whose body can is rejected at registration, as the stream cannot
+    /// enter bit mode while already in it (`ReadStream::enter_bits`).
+    ///
+    /// `DecodeBytes` parses a fresh byte stream and `Phantom` is never parsed, so neither is
+    /// descended into. Every other sub-format is, including those under `ParseFromView` (a view
+    /// may have been taken in bit mode), whether or not it can be reached on any input.
+    ///
+    /// `visited` holds the levels already walked in this query, so each is walked once.
+    pub(crate) fn reaches_bits(&self, module: &FormatModule, visited: &mut HashSet<usize>) -> bool {
+        let any = |fs: &[Format], visited: &mut HashSet<usize>| {
+            fs.iter().any(|f| f.reaches_bits(module, visited))
+        };
+        match self {
+            Format::Bits(_) => true,
+            &Format::ItemVar(level, ..) => {
+                visited.insert(level) && module.get_format(level).reaches_bits(module, visited)
+            }
+            Format::RecVar(_) => unreachable!(
+                "Format::RecVar is rewritten to ItemVar at batch registration; never appears in a stored Format"
+            ),
+            Format::DecodeBytes(..) | Format::Phantom(_) => false,
+            Format::FailWith(_)
+            | Format::EndOfInput
+            | Format::Align(_)
+            | Format::Byte(_)
+            | Format::Compute(_)
+            | Format::Apply(_)
+            | Format::Pos
+            | Format::SkipRemainder
+            | Format::WithView(..)
+            | Format::LiftedOption(None) => false,
+            Format::Union(fs)
+            | Format::UnionNondet(fs)
+            | Format::Tuple(fs)
+            | Format::Sequence(fs) => any(fs, visited),
+            Format::Match(_, branches) => branches
+                .iter()
+                .any(|(_, f)| f.reaches_bits(module, visited)),
+            Format::LetFormat(f0, _, f1) | Format::MonadSeq(f0, f1) => {
+                f0.reaches_bits(module, visited) || f1.reaches_bits(module, visited)
+            }
+            Format::Variant(_, f)
+            | Format::Repeat(f)
+            | Format::Repeat1(f)
+            | Format::RepeatCount(_, f)
+            | Format::RepeatBetween(_, f)
+            | Format::RepeatUntilLast(_, f)
+            | Format::RepeatUntilSeq(_, f)
+            | Format::AccumUntil(.., f)
+            | Format::ForEach(_, _, f)
+            | Format::Maybe(_, f)
+            | Format::Peek(f)
+            | Format::PeekNot(f)
+            | Format::Slice(_, f)
+            | Format::WithRelativeOffset(_, _, f)
+            | Format::Map(f, _)
+            | Format::Where(f, _)
+            | Format::Let(_, _, f)
+            | Format::Dynamic(_, _, f)
+            | Format::SkipTo(f)
+            | Format::Hint(_, f)
+            | Format::LiftedOption(Some(f))
+            | Format::LetView(_, f)
+            | Format::ParseFromView(_, f)
+            | Format::Permit(f, _) => f.reaches_bits(module, visited),
+            #[cfg(feature = "format_enforce")]
+            Format::Enforce(f) => f.reaches_bits(module, visited),
+        }
+    }
+
     /// Rewrites every `Format::RecVar(ix)` in `self` to `Format::ItemVar(start + ix, vec![], vec![])`,
     /// recursively. Used exactly once, by `FormatModule::define_batch_recvar`, to desugar a
     /// batch member's body (written using batch-relative `RecVar` indices) into the real, absolute

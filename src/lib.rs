@@ -1749,7 +1749,14 @@ impl FormatModule {
                     "Slice length should be unsigned or auto, found {other:?} instead"
                 )),
             },
-            Format::Bits(a) => self.infer_format_type(scope, a),
+            Format::Bits(a) => {
+                if a.reaches_bits(self, &mut HashSet::new()) {
+                    return Err(anyhow!(
+                        "nested `Bits`: the body of a `Bits` can reach another `Bits` on the same stream"
+                    ));
+                }
+                self.infer_format_type(scope, a)
+            }
             Format::WithRelativeOffset(base_addr, offset, a) => {
                 for (what, expr) in [("base address", base_addr), ("offset", offset)] {
                     let t = expr.infer_type(scope)?;
@@ -5910,6 +5917,79 @@ mod test {
         let _ = define_destructure_of_later_sibling(
             &mut module,
             Pattern::Tuple(vec![bind("x"), Pattern::U8(0)]),
+        );
+    }
+
+    /// A `Bits` directly inside another `Bits` is rejected at registration (the interpreter
+    /// cannot enter bit mode while already in it).
+    #[test]
+    #[should_panic(expected = "nested `Bits`")]
+    fn nested_bits_is_rejected() {
+        let mut module = FormatModule::new();
+        let inner = Format::Bits(Box::new(Format::ANY_BYTE));
+        module.define_format("test.nested_bits", Format::Bits(Box::new(inner)));
+    }
+
+    /// As above, where the inner `Bits` is in a level the outer `Bits` calls.
+    #[test]
+    #[should_panic(expected = "nested `Bits`")]
+    fn nested_bits_through_call_is_rejected() {
+        let mut module = FormatModule::new();
+        let inner =
+            module.define_format("test.inner_bits", Format::Bits(Box::new(Format::ANY_BYTE)));
+        module.define_format("test.outer_bits", Format::Bits(Box::new(inner.call())));
+    }
+
+    /// As above, where the inner `Bits` is in a sibling of the same recursive batch, not yet
+    /// inferred when the outer one is reached.
+    #[test]
+    #[should_panic(expected = "nested `Bits`")]
+    fn nested_bits_through_batch_sibling_is_rejected() {
+        let mut module = FormatModule::new();
+        let _ = module.define_batch_with(
+            ["test.outer_bits", "test.inner_bits"],
+            [
+                Box::new(|&[_outer, inner]: &[FormatRef; 2]| Format::Bits(Box::new(inner.call()))),
+                Box::new(|_: &[FormatRef; 2]| Format::Bits(Box::new(Format::ANY_BYTE))),
+            ],
+        );
+    }
+
+    /// `DecodeBytes` parses a fresh byte stream, so a `Bits` under it inside another `Bits` is
+    /// not nested, and decodes.
+    #[test]
+    fn bits_under_decode_bytes_inside_bits_is_accepted() {
+        use crate::helper::{chain, decode_bytes, repeat_count, var};
+
+        let mut module = FormatModule::new();
+        let inner = Format::Bits(Box::new(Format::ANY_BYTE));
+        let f = module.define_format(
+            "test.bits_decode_bits",
+            Format::Bits(Box::new(chain(
+                repeat_count(Expr::U8(8), Format::ANY_BYTE),
+                "bs",
+                decode_bytes(var("bs"), inner),
+            ))),
+        );
+        let prog = super::decoder::Compiler::compile_program(&module, &f.call()).unwrap();
+        assert!(prog.run(ReadCtxt::new(&[0xFF])).is_ok());
+    }
+
+    /// A view bound inside a `Bits` is in bit mode, so a `Bits` parsed from it under
+    /// `ParseFromView` is nested, and is rejected at registration.
+    #[test]
+    #[should_panic(expected = "nested `Bits`")]
+    fn bits_under_parse_from_view_inside_bits_is_rejected() {
+        let mut module = FormatModule::new();
+        module.define_format(
+            "test.bits_view_bits",
+            Format::Bits(Box::new(Format::LetView(
+                Label::Borrowed("v"),
+                Box::new(Format::ParseFromView(
+                    ViewExpr::var("v"),
+                    Box::new(Format::Bits(Box::new(Format::ANY_BYTE))),
+                )),
+            ))),
         );
     }
 
