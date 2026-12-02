@@ -48,7 +48,7 @@ _k: Vec<u8>,
 n: u8
 }
 
-/// expected size: 568
+/// expected size: 664
 /// trait-unready: multiple (2) decoders exist (d#{0, 1})
 #[derive(Debug, Clone)]
 pub struct test_main<'input> {
@@ -70,7 +70,10 @@ borrowed_sorted_missing: Option<test_borrowed<'input>>,
 borrowed_last_missing: Option<test_borrowed<'input>>,
 n_sorted: Option<test_owned>,
 n_first: Option<test_owned>,
-n_last: Option<test_owned>
+n_last: Option<test_owned>,
+rev_sorted: Option<test_owned>,
+rev_first: Option<test_owned>,
+rev_last: Option<test_owned>
 }
 
 /// d#0
@@ -120,20 +123,23 @@ accum.push(next_elem)
 };
 accum
 };
-let owned_sorted = (find_by_bytes_key_sorted(|elem: &test_owned| slice_all(&elem.k), slice_all(&[97u8, 98u8].to_vec()), slice_all(&owned))).cloned();
-let owned_first = (find_by_bytes_key_first(|elem: &test_owned| slice_all(&elem.k), slice_all(&[97u8, 98u8].to_vec()), slice_all(&owned))).cloned();
-let owned_last = (find_by_bytes_key_last(|elem: &test_owned| slice_all(&elem.k), slice_all(&[97u8, 98u8].to_vec()), slice_all(&owned))).cloned();
-let owned_sorted_missing = (find_by_bytes_key_sorted(|elem: &test_owned| slice_all(&elem.k), slice_all(&[97u8, 99u8].to_vec()), slice_all(&owned))).cloned();
-let owned_last_missing = (find_by_bytes_key_last(|elem: &test_owned| slice_all(&elem.k), slice_all(&[97u8, 99u8].to_vec()), slice_all(&owned))).cloned();
-let borrowed_sorted = (find_by_bytes_key_sorted(|elem: &test_borrowed<'input>| slice_all(&elem.k), slice_all(&q_hit), slice_all(&borrowed))).cloned();
-let borrowed_first = (find_by_bytes_key_first(|elem: &test_borrowed<'input>| slice_all(&elem.k), slice_all(&q_hit), slice_all(&borrowed))).cloned();
-let borrowed_last = (find_by_bytes_key_last(|elem: &test_borrowed<'input>| slice_all(&elem.k), slice_all(&q_hit), slice_all(&borrowed))).cloned();
-let borrowed_sorted_missing = (find_by_bytes_key_sorted(|elem: &test_borrowed<'input>| slice_all(&elem.k), slice_all(&q_miss), slice_all(&borrowed))).cloned();
-let borrowed_last_missing = (find_by_bytes_key_last(|elem: &test_borrowed<'input>| slice_all(&elem.k), slice_all(&q_miss), slice_all(&borrowed))).cloned();
+let owned_sorted = (find_by_bytes_key_sorted(|elem: &test_owned| std::borrow::Cow::from(slice_all(&elem.k)), slice_all(&[97u8, 98u8].to_vec()), slice_all(&owned))).cloned();
+let owned_first = (find_by_bytes_key_first(|elem: &test_owned| std::borrow::Cow::from(slice_all(&elem.k)), slice_all(&[97u8, 98u8].to_vec()), slice_all(&owned))).cloned();
+let owned_last = (find_by_bytes_key_last(|elem: &test_owned| std::borrow::Cow::from(slice_all(&elem.k)), slice_all(&[97u8, 98u8].to_vec()), slice_all(&owned))).cloned();
+let owned_sorted_missing = (find_by_bytes_key_sorted(|elem: &test_owned| std::borrow::Cow::from(slice_all(&elem.k)), slice_all(&[97u8, 99u8].to_vec()), slice_all(&owned))).cloned();
+let owned_last_missing = (find_by_bytes_key_last(|elem: &test_owned| std::borrow::Cow::from(slice_all(&elem.k)), slice_all(&[97u8, 99u8].to_vec()), slice_all(&owned))).cloned();
+let borrowed_sorted = (find_by_bytes_key_sorted(|elem: &test_borrowed<'input>| std::borrow::Cow::from(slice_all(&elem.k)), slice_all(&q_hit), slice_all(&borrowed))).cloned();
+let borrowed_first = (find_by_bytes_key_first(|elem: &test_borrowed<'input>| std::borrow::Cow::from(slice_all(&elem.k)), slice_all(&q_hit), slice_all(&borrowed))).cloned();
+let borrowed_last = (find_by_bytes_key_last(|elem: &test_borrowed<'input>| std::borrow::Cow::from(slice_all(&elem.k)), slice_all(&q_hit), slice_all(&borrowed))).cloned();
+let borrowed_sorted_missing = (find_by_bytes_key_sorted(|elem: &test_borrowed<'input>| std::borrow::Cow::from(slice_all(&elem.k)), slice_all(&q_miss), slice_all(&borrowed))).cloned();
+let borrowed_last_missing = (find_by_bytes_key_last(|elem: &test_borrowed<'input>| std::borrow::Cow::from(slice_all(&elem.k)), slice_all(&q_miss), slice_all(&borrowed))).cloned();
 let n_sorted = (find_by_key_sorted(|elem: &test_owned| elem.n, 7u8, slice_all(&owned))).cloned();
 let n_first = (find_by_key_first(|elem: &test_owned| elem.n, 7u8, slice_all(&owned))).cloned();
 let n_last = (find_by_key_last(|elem: &test_owned| elem.n, 7u8, slice_all(&owned))).cloned();
-PResult::Ok(test_main { owned, borrowed, q_hit, _q_hit, q_miss, _q_miss, owned_sorted, owned_first, owned_last, owned_sorted_missing, owned_last_missing, borrowed_sorted, borrowed_first, borrowed_last, borrowed_sorted_missing, borrowed_last_missing, n_sorted, n_first, n_last })
+let rev_sorted = (find_by_bytes_key_sorted(|elem: &test_owned| std::borrow::Cow::from([elem.k[1u32 as usize], elem.k[0u32 as usize]].to_vec()), slice_all(&[98u8, 97u8].to_vec()), slice_all(&owned))).cloned();
+let rev_first = (find_by_bytes_key_first(|elem: &test_owned| std::borrow::Cow::from([elem.k[1u32 as usize], elem.k[0u32 as usize]].to_vec()), slice_all(&[98u8, 97u8].to_vec()), slice_all(&owned))).cloned();
+let rev_last = (find_by_bytes_key_last(|elem: &test_owned| std::borrow::Cow::from([elem.k[1u32 as usize], elem.k[0u32 as usize]].to_vec()), slice_all(&[98u8, 97u8].to_vec()), slice_all(&owned))).cloned();
+PResult::Ok(test_main { owned, borrowed, q_hit, _q_hit, q_miss, _q_miss, owned_sorted, owned_first, owned_last, owned_sorted_missing, owned_last_missing, borrowed_sorted, borrowed_first, borrowed_last, borrowed_sorted_missing, borrowed_last_missing, n_sorted, n_first, n_last, rev_sorted, rev_first, rev_last })
 }
 
 /// d#2
@@ -167,3 +173,4 @@ accum
 let n = input.read_byte()?;
 PResult::Ok(test_borrowed { k, _k, n })
 }
+

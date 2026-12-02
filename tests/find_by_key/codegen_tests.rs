@@ -27,6 +27,10 @@ fn test_find_by_key() {
     assert_eq!(bn(&main.borrowed_last), Some(2));
     assert_eq!(bn(&main.borrowed_sorted_missing), None);
     assert_eq!(bn(&main.borrowed_last_missing), None);
+    // a byte-string key the closure builds (`k` reversed: "ba", "ba", "dc")
+    assert_eq!(n(&main.rev_sorted), Some(1));
+    assert_eq!(n(&main.rev_first), Some(1));
+    assert_eq!(n(&main.rev_last), Some(7));
     // integer keys (`n`, which is sorted too)
     let k = |e: &Option<test_owned>| e.as_ref().map(|e| e.k.clone());
     assert_eq!(k(&main.n_sorted), Some(b"ab".to_vec()));

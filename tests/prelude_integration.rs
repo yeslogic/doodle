@@ -3,6 +3,7 @@
 
 use doodle::prelude;
 use proptest::prelude::*;
+use std::borrow::Cow;
 
 #[test]
 #[cfg_attr(debug_assertions, should_panic)]
@@ -126,8 +127,8 @@ fn test_find_by_bytes_key() {
         (b"b", 4),
         (b"ba", 5),
     ];
-    fn key<'b>(e: &'b (&[u8], u8)) -> &'b [u8] {
-        e.0
+    fn key<'b>(e: &'b (&[u8], u8)) -> Cow<'b, [u8]> {
+        Cow::Borrowed(e.0)
     }
     assert_eq!(
         prelude::find_by_bytes_key_sorted(key, b"ab", &entries),
@@ -168,8 +169,8 @@ proptest! {
             prelude::find_by_key_first(key, q, &entries)
         );
         let bytes: Vec<(Vec<u8>, usize)> = keys.iter().map(|&k| vec![b'a'; k as usize]).zip(0..).collect();
-        fn bkey(e: &(Vec<u8>, usize)) -> &[u8] {
-            e.0.as_slice()
+        fn bkey(e: &(Vec<u8>, usize)) -> Cow<'_, [u8]> {
+            Cow::Borrowed(e.0.as_slice())
         }
         let bq = vec![b'a'; q as usize];
         prop_assert_eq!(

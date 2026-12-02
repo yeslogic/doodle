@@ -2377,19 +2377,43 @@ pub(crate) enum ClosureKind {
     /// data-member of the argument, e.g. a field or positional argument thereof, `FindByKey` is preferred over `Predicate`. For boolean predicates or
     /// general computations that don't uniquely identify the argument, `Predicate` is preferred.
     ExtractKey,
-    /// Category for closures that extract a byte-string key from a borrowed complex type, borrowing it
-    /// as a slice rather than copying it out, for `Expr::FindByKey` on `Seq(U8)` keys: `|_: &T| -> &[u8]`
+    /// Category for closures that extract a byte-string key from a borrowed complex type, for
+    /// `Expr::FindByKey` on `Seq(U8)` keys: `|_: &T| -> Cow<[u8]>`. A key stored in the element is
+    /// borrowed as a slice rather than copied out; one the closure builds is returned owned.
     ExtractKeyRef,
 }
 
 impl ClosureKind {
-    /// Shapes the embedded body of a closure of this kind: an `ExtractKeyRef` body is borrowed as a
-    /// slice, which is valid whether it is a `Vec<u8>` or already a slice.
-    fn shape_body(self, body: RustExpr) -> RustExpr {
+    /// Shapes the embedded body (`body`, embedded from `src`) of a closure of this kind.
+    ///
+    /// An `ExtractKeyRef` body becomes a `Cow<[u8]>`. When `src` is a place (a variable, or a
+    /// field or tuple member of one), it is borrowed as a slice, which is valid whether it is a
+    /// `Vec<u8>` or already a slice. Otherwise its value is a temporary that a borrow would not
+    /// outlive, so it is converted as-is (`Cow::from` takes a `Vec<u8>` or a slice).
+    fn shape_body(self, src: &GTExpr, body: RustExpr) -> RustExpr {
         match self {
-            ClosureKind::ExtractKeyRef => body.vec_as_slice(),
+            ClosureKind::ExtractKeyRef => {
+                let key = if is_place_expr(src) {
+                    body.vec_as_slice()
+                } else {
+                    body
+                };
+                RustExpr::scoped(["std", "borrow", "Cow"], "from").call_with([key])
+            }
             _ => body,
         }
+    }
+}
+
+/// Whether `expr` is embedded as a place expression (a variable, or a field or tuple member of
+/// one), which a closure may return a borrow of.
+fn is_place_expr(expr: &GTExpr) -> bool {
+    match expr {
+        TypedExpr::Var(..) => true,
+        TypedExpr::RecordProj(_, inner, _) | TypedExpr::TupleProj(_, inner, _) => {
+            is_place_expr(inner)
+        }
+        _ => false,
     }
 }
 
@@ -2412,7 +2436,7 @@ fn embed_lambda(expr: &GTExpr, kind: ClosureKind, needs_ok: bool, info: ExprInfo
     match expr {
         TypedExpr::Lambda((head_t, _), head, body) => match kind {
             ClosureKind::Predicate | ClosureKind::ExtractKey | ClosureKind::ExtractKeyRef => {
-                let expansion = kind.shape_body(embed_expr(body, info));
+                let expansion = kind.shape_body(body, embed_expr(body, info));
                 // NOTE - despite the name, `new_predicate` also applies for ExtractKey-style closures
                 RustExpr::Closure(RustClosure::new_predicate(
                     head.clone(),
@@ -2537,9 +2561,11 @@ impl GenLambda {
         match param.as_local() {
             Some(outer) => {
                 if **outer == *self.head {
-                    self.kind.shape_body(embed_expr(&self.body, body_info))
+                    self.kind
+                        .shape_body(&self.body, embed_expr(&self.body, body_info))
                 } else if let Some(rebound) = self.try_alpha_convert(outer) {
-                    self.kind.shape_body(embed_expr(&rebound.body, body_info))
+                    self.kind
+                        .shape_body(&rebound.body, embed_expr(&rebound.body, body_info))
                 } else {
                     let bind_param_and_head = match self.kind {
                         ClosureKind::Predicate
@@ -2584,7 +2610,9 @@ impl GenLambda {
                             vec![bind_param_to_tuple, bind_tuple_to_head]
                         }
                     };
-                    let expansion = self.kind.shape_body(embed_expr(&self.body, body_info));
+                    let expansion = self
+                        .kind
+                        .shape_body(&self.body, embed_expr(&self.body, body_info));
                     RustExpr::BlockScope(bind_param_and_head, Box::new(expansion))
                 }
             }
@@ -2807,7 +2835,9 @@ impl GenLambda {
     fn embed(&self, info: ExprInfo) -> RustExpr {
         match self.kind {
             ClosureKind::Predicate | ClosureKind::ExtractKey | ClosureKind::ExtractKeyRef => {
-                let expansion = self.kind.shape_body(embed_expr(&self.body, info));
+                let expansion = self
+                    .kind
+                    .shape_body(&self.body, embed_expr(&self.body, info));
                 RustExpr::Closure(RustClosure::new_predicate(
                     self.head.clone(),
                     Some(self.head_type.clone().to_rust_type()),
