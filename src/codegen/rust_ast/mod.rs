@@ -3,9 +3,12 @@ use std::cmp::Ordering;
 use std::rc::Rc;
 
 pub(crate) mod analysis;
+pub(crate) mod ident;
 pub(crate) mod rebind;
 pub(crate) mod resolve;
 
+use ident::sanitize_label;
+pub(crate) use ident::LtIdent;
 use crate::numeric::elaborator::IntType as ExtIntType;
 use crate::numeric::elaborator::PrimInt as ExtPrimInt;
 
@@ -553,7 +556,7 @@ impl<Lt, Ty> Default for RustParams<Lt, Ty> {
 }
 
 /// Representation of the abstract, name-only parameters used in the definition of a type or function
-pub(crate) type DefParams = RustParams<Label, Label>;
+pub(crate) type DefParams = RustParams<LtIdent, Label>;
 /// Representation of the concrete, specific parameters used when locally invoking a function or qualifying a type
 pub(crate) type UseParams = RustParams<RustLt, RustType>;
 
@@ -718,11 +721,12 @@ impl ToFragment for RustFn {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct RustTypeDecl {
     pub(crate) def: RustTypeDef,
-    pub(crate) lt: Option<RustLt>,
+    /// Declared lifetime parameter, if any
+    pub(crate) lt: Option<LtIdent>,
 }
 
 impl RustTypeDecl {
-    pub(crate) fn lt_param(&self) -> Option<&RustLt> {
+    pub(crate) fn lt_param(&self) -> Option<&LtIdent> {
         self.lt.as_ref()
     }
 }
@@ -995,13 +999,18 @@ impl RustType {
         }
     }
 
-    /// Returns the lifetime parameter associated with `self`, if any.
-    pub(crate) fn lt_param(&self) -> Option<&RustLt> {
+    /// Returns the first named lifetime occurring in `self`, if any.
+    ///
+    /// This is the lifetime parameter that any type or function embedding `self` must declare;
+    /// built-in lifetimes ([`RustLt::Static`], [`RustLt::Wild`]) are skipped over, as they are never declared.
+    pub(crate) fn lt_param(&self) -> Option<&LtIdent> {
         match self {
             RustType::Atom(atom_type) => atom_type.lt_param(),
             RustType::AnonTuple(rust_types) => rust_types.iter().find_map(|t| t.lt_param()),
-            RustType::Verbatim(_, rust_params) => rust_params.as_deref()?.lt_params.first(),
-            RustType::ReadArray(lt, _) | RustType::ViewObject(lt) => Some(lt),
+            RustType::Verbatim(_, rust_params) => {
+                rust_params.as_deref()?.lt_params.iter().find_map(RustLt::as_named)
+            }
+            RustType::ReadArray(lt, _) | RustType::ViewObject(lt) => lt.as_named(),
         }
     }
 
@@ -1116,8 +1125,8 @@ impl ToFragment for RustType {
                 }
                 elems.delimit(Fragment::Char('('), Fragment::Char(')'))
             }
-            RustType::Verbatim(con, params) => con
-                .to_fragment()
+            // NOTE - verbatim constructors are engine-provided and printed as-is, without sanitization
+            RustType::Verbatim(con, params) => Fragment::String(con.clone())
                 .cat(Fragment::opt(params.as_deref(), RustParams::to_fragment)),
             RustType::ReadArray(lt, mt) => {
                 let params = RustParams {
@@ -1164,66 +1173,8 @@ impl ToFragment for RustStruct {
 impl ToFragment for Label {
     /// Special-case for sanitization of labels-as-identifiers rather than a direct identity-function.
     fn to_fragment(&self) -> Fragment {
-        Fragment::String(sanitize_label(self))
+        Fragment::String(sanitize_label(self, true))
     }
-}
-
-/// Sanitizes a label such that it can be used as an identifier.
-///
-/// Crucially, this function is invariant and deterministic, so any two instances
-/// of a common pre-image will always yield identical images, both within each
-/// run of the code-generation phase and between such runs.
-pub(crate) fn sanitize_label(label: &Label) -> Label {
-    if label.chars().enumerate().all(|(ix, c)| is_valid(ix, c)) {
-        remap(label.clone())
-    } else {
-        remap(Label::from(replace_bad(label.as_ref())))
-    }
-}
-
-/// Adds a `r#` prefix to any reserved Rust keywords that would be invalid as identifiers.
-fn remap(input: Label) -> Label {
-    match input.as_ref() {
-        "as" | "async" | "await" | "break" | "const" | "continue" | "crate" | "dyn" | "else"
-        | "enum" | "extern" | "false" | "fn" | "for" | "if" | "impl" | "in" | "let" | "loop"
-        | "match" | "mod" | "move" | "mut" | "pub" | "ref" | "return" | "self" | "Self"
-        | "static" | "struct" | "super" | "trait" | "true" | "type" | "unsafe" | "use"
-        | "where" | "while" | "abstract" | "become" | "box" | "do" | "final" | "macro"
-        | "override" | "priv" | "try" | "typeof" | "unsized" | "virtual" | "yield" => {
-            Label::from(format!("r#{input}"))
-        }
-        _ => input,
-    }
-}
-
-/// Returns `true` if the given character at the given index is valid in Rust-compatible identifiers
-fn is_valid(ix: usize, c: char) -> bool {
-    match c {
-        '-' | '.' | ' ' | '\t' => false,
-        '0'..='9' => ix != 0,
-        _ => true,
-    }
-}
-
-/// Sanitizes a given identifier by replacing all runs of one or more disallowed characters with a single underscore,
-/// and preceding any initial ASCII digits with a leading underscore
-fn replace_bad(input: &str) -> String {
-    let mut ret = String::new();
-    let mut dashed = false;
-    for c in input.chars() {
-        if c.is_ascii_digit() && ret.is_empty() {
-            ret.push('_');
-            ret.push(c);
-            dashed = false;
-        } else if is_valid(ret.len(), c) {
-            ret.push(c);
-            dashed = false;
-        } else if !dashed {
-            ret.push('_');
-            dashed = true;
-        }
-    }
-    ret
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -1250,7 +1201,8 @@ impl RustVariant {
         }
     }
 
-    pub(crate) fn lt_param(&self) -> Option<&RustLt> {
+    /// Returns the first named lifetime occurring in `self`, if any (c.f. [`RustType::lt_param`]).
+    pub(crate) fn lt_param(&self) -> Option<&LtIdent> {
         match self {
             RustVariant::Unit(_) => None,
             RustVariant::Tuple(_, elts) => elts.iter().find_map(RustType::lt_param),
@@ -1282,10 +1234,12 @@ where
 }
 
 impl AtomType {
-    fn lt_param(&self) -> Option<&RustLt> {
+    fn lt_param(&self) -> Option<&LtIdent> {
         match self {
             AtomType::TypeRef(local_type) => match local_type {
-                LocalType::LocalDef(_, _, params) => params.as_deref()?.lt_params.first(),
+                LocalType::LocalDef(_, _, params) => {
+                    params.as_deref()?.lt_params.iter().find_map(RustLt::as_named)
+                }
                 _ => None,
             },
             AtomType::Prim(..) | AtomType::Signed(..) => None,
@@ -1621,42 +1575,59 @@ impl From<ExtIntType> for AtomType {
     }
 }
 
-/// Given a lifetime identifier (including leading tick), constructs a `RustLt` using that identifier.
+/// Given a lifetime identifier, with or without its leading tick, constructs the corresponding `RustLt`.
+///
+/// `static` and `_` yield [`RustLt::Static`] and [`RustLt::Wild`]; any other name yields [`RustLt::Named`].
 ///
 /// # Example
 ///
 /// ```ignore
-/// let x = lt("'_");
-/// assert_eq!(lt, RustLt::WILD);
+/// assert_eq!(lt("'_"), RustLt::Wild);
+/// assert_eq!(lt("static"), RustLt::Static);
+/// assert_eq!(lt("'a"), RustLt::Named(LtIdent::new("a")));
 /// ```
 pub fn lt(ident: impl IntoLabel) -> RustLt {
-    RustLt::Parametric(ident.into())
+    let ident: Label = ident.into();
+    match ident.strip_prefix('\'').unwrap_or(&ident) {
+        "static" => RustLt::Static,
+        "_" => RustLt::Wild,
+        _ => RustLt::Named(LtIdent::new(ident)),
+    }
 }
 
 /// AST type for Rust Lifetimes
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RustLt {
-    /// Label contents should contain leading `'`
-    Parametric(Label),
+    /// `'static`
+    Static,
+    /// `'_`
+    Wild,
+    /// A named (user-declarable) lifetime
+    Named(LtIdent),
 }
 
 impl RustLt {
-    #[allow(dead_code)]
-    pub const WILD: Self = RustLt::Parametric(Label::Borrowed("'_"));
+    /// Returns the identifier of this lifetime if it is [`RustLt::Named`] (and therefore declarable).
+    pub(crate) fn as_named(&self) -> Option<&LtIdent> {
+        match self {
+            RustLt::Named(ident) => Some(ident),
+            RustLt::Static | RustLt::Wild => None,
+        }
+    }
 }
 
-impl AsRef<Label> for RustLt {
-    fn as_ref(&self) -> &Label {
-        match self {
-            RustLt::Parametric(lab) => lab,
-        }
+impl ToFragment for LtIdent {
+    fn to_fragment(&self) -> Fragment {
+        Fragment::String(self.render().into())
     }
 }
 
 impl ToFragment for RustLt {
     fn to_fragment(&self) -> Fragment {
         match self {
-            RustLt::Parametric(lab) => lab.to_fragment(),
+            RustLt::Static => Fragment::string("'static"),
+            RustLt::Wild => Fragment::string("'_"),
+            RustLt::Named(ident) => ident.to_fragment(),
         }
     }
 }
@@ -1683,13 +1654,15 @@ pub(crate) enum CompType<T = Box<RustType>, U = T> {
 }
 
 impl CompType {
-    fn lt_param(&self) -> Option<&RustLt> {
+    fn lt_param(&self) -> Option<&LtIdent> {
         match self {
             CompType::Vec(t) => t.lt_param(),
             CompType::RawSlice(t) => t.lt_param(),
             CompType::Option(t) => t.lt_param(),
             CompType::Result(t, _) => t.lt_param(),
-            CompType::Borrow(rust_lt, _, t) => rust_lt.as_ref().or_else(|| t.lt_param()),
+            CompType::Borrow(rust_lt, _, t) => {
+                rust_lt.as_ref().and_then(RustLt::as_named).or_else(|| t.lt_param())
+            }
             CompType::PhantomData(t) => t.lt_param(),
             CompType::RecBox(t) => t.lt_param(),
         }
@@ -1827,9 +1800,7 @@ impl TryFrom<ValueType> for RustType {
             // NOTE - this is actually `!`, properly speaking, but `!` can silently coerce to `()` so it oughtn't be a problem
             ValueType::Empty => Ok(RustType::UNIT),
             // REVIEW[epic=hardcoded] - we have to hardcode a lifetime for now
-            ValueType::ViewObj => Ok(RustType::ViewObject(RustLt::Parametric(Label::Borrowed(
-                DEFAULT_LT,
-            )))),
+            ValueType::ViewObj => Ok(RustType::ViewObject(lt(DEFAULT_LT))),
             ValueType::Base(BaseType::Bool) => Ok(PrimType::Bool.into()),
             ValueType::Base(BaseType::Char) => Ok(PrimType::Char.into()),
             ValueType::U8 => Ok(PrimType::U8.into()),
@@ -1894,6 +1865,8 @@ impl ToFragment for Mut {
 pub(crate) enum RustEntity {
     Local(Label),
     Scoped(Vec<Label>, Label),
+    /// Name of a function-like macro, without its trailing `!` (which is supplied when printed).
+    Macro(Label),
 }
 
 impl ToFragment for RustEntity {
@@ -1906,6 +1879,7 @@ impl ToFragment for RustEntity {
                     .map(Label::to_fragment),
                 Some(Fragment::string("::")),
             ),
+            RustEntity::Macro(name) => name.to_fragment().cat(Fragment::Char('!')),
         }
     }
 }
@@ -2357,6 +2331,11 @@ impl RustExpr {
 
     pub fn local(name: impl Into<Label>) -> Self {
         Self::Entity(RustEntity::Local(name.into()))
+    }
+
+    /// Refers to a function-like macro by name (without trailing `!`), e.g. `macro_fn("unreachable").call_with([])`
+    pub fn macro_fn(name: impl Into<Label>) -> Self {
+        Self::Entity(RustEntity::Macro(name.into()))
     }
 
     pub fn num_lit<N: Into<usize>>(num: N) -> Self {
@@ -3827,7 +3806,7 @@ impl RustCatchAll {
         match self {
             RustCatchAll::PanicUnreachable { message } => (
                 MatchCaseLHS::Pattern(RustPattern::CatchAll(Some(Label::Borrowed("_other")))),
-                [RustStmt::Expr(RustExpr::local("unreachable!").call_with([
+                [RustStmt::Expr(RustExpr::macro_fn("unreachable").call_with([
                     RustExpr::str_lit(format!(
                         "{message}match refuted with unexpected value {{_other:?}}"
                     )),
@@ -4298,6 +4277,34 @@ where
 mod test {
     use super::*;
 
+    /// Built-in lifetimes must not shadow a named lifetime occurring later in the same type,
+    /// as only the latter needs to be declared by an enclosing type or function.
+    #[test]
+    fn lt_param_skips_builtin_lifetimes() {
+        let view = RustType::ViewObject(lt("input"));
+        let expect_input = |ty: RustType| {
+            assert_eq!(ty.lt_param().map(|id| id.name().as_ref()), Some("input"), "{ty:?}")
+        };
+
+        // `&'static View<'input>`
+        expect_input(RustType::borrow_of(Some(RustLt::Static), Mut::Immutable, view.clone()));
+        // `&'_ View<'input>`
+        expect_input(RustType::borrow_of(Some(RustLt::Wild), Mut::Immutable, view.clone()));
+        // `(View<'static>, View<'input>)`
+        expect_input(RustType::AnonTuple(vec![
+            RustType::ViewObject(RustLt::Static),
+            view.clone(),
+        ]));
+
+        // `&'static View<'_>` has no declarable lifetime
+        let none = RustType::borrow_of(
+            Some(RustLt::Static),
+            Mut::Immutable,
+            RustType::ViewObject(RustLt::Wild),
+        );
+        assert!(none.lt_param().is_none());
+    }
+
     fn expect_fragment(value: &impl ToFragment, expected: &str) {
         assert_eq!(&format!("{}", value.to_fragment()), expected)
     }
@@ -4318,7 +4325,7 @@ mod test {
 
     fn unreachable_stmt() -> Option<Box<RustStmt>> {
         Some(Box::new(RustStmt::Expr(
-            RustExpr::local("unreachable!").call_with([]),
+            RustExpr::macro_fn("unreachable").call_with([]),
         )))
     }
 
@@ -5177,7 +5184,7 @@ pub mod var_container {
         {
             match self {
                 RustEntity::Local(lab) => lab.as_ref() == var.as_ref(),
-                RustEntity::Scoped(..) => false,
+                RustEntity::Scoped(..) | RustEntity::Macro(..) => false,
             }
         }
     }

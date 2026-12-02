@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use num_bigint::BigInt;
 
-use super::rust_ast::{PrimType, RustType, RustTypeDecl};
+use super::rust_ast::{LtIdent, PrimType, RustType, RustTypeDecl};
 use super::{AtomType, LocalType};
 use crate::bounds::Bounds;
 use crate::byte_set::ByteSet;
@@ -36,7 +36,7 @@ impl GenType {
             GenType::Def((ix, lbl), RustTypeDecl { lt, .. }) => {
                 let params = match lt {
                     Some(lt) => RustParams {
-                        lt_params: vec![lt.clone()],
+                        lt_params: vec![RustLt::Named(lt.clone())],
                         ..Default::default()
                     },
                     None => Default::default(),
@@ -62,7 +62,8 @@ impl GenType {
             GenType::Def((ix, lbl), RustTypeDecl { lt, .. }) => Some((
                 *ix,
                 lbl,
-                lt.clone().map(|lt| Box::new(RustParams::from_lt(lt))),
+                lt.clone()
+                    .map(|lt| Box::new(RustParams::from_lt(RustLt::Named(lt)))),
             )),
             GenType::Inline(RustType::Atom(AtomType::TypeRef(LocalType::LocalDef(
                 ix,
@@ -83,7 +84,7 @@ impl GenType {
     }
 
     #[expect(dead_code)]
-    pub(crate) fn lt_param(&self) -> Option<&RustLt> {
+    pub(crate) fn lt_param(&self) -> Option<&LtIdent> {
         match self {
             GenType::Inline(rust_type) => rust_type.lt_param(),
             GenType::Def(_, rust_type_decl) => rust_type_decl.lt_param(),

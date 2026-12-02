@@ -20,7 +20,7 @@ macro_rules! params {
         {
             let mut tmp = UseParams::new();
             $(
-                tmp.push_lifetime(RustLt::Parametric(Label::Borrowed(stringify!($lt))));
+                tmp.push_lifetime(lt(stringify!($lt)));
             )+
             $(
                 tmp.push_type($t);
@@ -29,7 +29,7 @@ macro_rules! params {
         }
     };
     ($lt:lifetime) => {
-        UseParams::from_lt(RustLt::Parametric(Label::Borrowed(stringify!($lt))))
+        UseParams::from_lt(lt(stringify!($lt)))
     };
     ( $t0:expr, $($t:expr),+ ) => {
         {
@@ -271,12 +271,12 @@ pub fn err_where_unsatisfied(trace: u64) -> RustExpr {
 // SECTION - Helper functions for prelude-specific AST-constructions
 
 /// RustType for `&mut Parser<...>`, using the provided lifetime parameter (or `'_` if `None`).
-pub fn parser_param_type(parser_lt: Option<&RustLt>) -> RustType {
+pub fn parser_param_type(parser_lt: Option<&LtIdent>) -> RustType {
     let mut params = RustParams::<RustLt, RustType>::new();
     if let Some(lt) = parser_lt {
-        params.push_lifetime(lt.clone());
+        params.push_lifetime(RustLt::Named(lt.clone()));
     } else {
-        params.push_lifetime(RustLt::WILD);
+        params.push_lifetime(RustLt::Wild);
     }
     RustType::borrow_of(
         None,
@@ -715,7 +715,7 @@ mod tests {
         ) = &actual
             && matches!(obj.as_ref(), RustExpr::Entity(RustEntity::Local(str)) if str == "x")
             && *ident == "frobnicate"
-            && matches!(&params.lt_params[..], [RustLt::Parametric(lab)] if *lab == "'a")
+            && matches!(&params.lt_params[..], [RustLt::Named(id)] if *id.name() == "a")
             && args.is_empty()
         {
             return;
@@ -781,7 +781,7 @@ mod tests {
         ) = &actual
             && matches!(obj.as_ref(), RustExpr::Entity(RustEntity::Local(str)) if str == "x")
             && *ident == "frobnicate"
-            && matches!(&params.lt_params[..], [RustLt::Parametric(lab)] if *lab == "'a")
+            && matches!(&params.lt_params[..], [RustLt::Named(id)] if *id.name() == "a")
             && let RustType::Atom(AtomType::Prim(pt)) = &params.ty_params[0]
             && matches!(pt, PrimType::Bool)
             && args.is_empty()
@@ -804,7 +804,7 @@ mod tests {
         ) = &actual
             && matches!(obj.as_ref(), RustExpr::Entity(RustEntity::Local(str)) if str == "x")
             && *ident == "frobnicate"
-            && matches!(&params.lt_params[..], [RustLt::Parametric(lab)] if *lab == "'a")
+            && matches!(&params.lt_params[..], [RustLt::Named(id)] if *id.name() == "a")
             && args.len() == 1
             && let RustExpr::PrimitiveLit(RustPrimLit::Numeric(RustNumLit::U32(n))) = &args[0]
             && *n == 1
@@ -854,7 +854,7 @@ mod tests {
         ) = &actual
             && matches!(obj.as_ref(), RustExpr::Entity(RustEntity::Local(str)) if str == "x")
             && *ident == "frobnicate"
-            && matches!(&params.lt_params[..], [RustLt::Parametric(lab)] if *lab == "'a")
+            && matches!(&params.lt_params[..], [RustLt::Named(id)] if *id.name() == "a")
             && let RustType::Atom(AtomType::Prim(pt)) = &params.ty_params[0]
             && matches!(pt, PrimType::Bool)
             && args.len() == 1
