@@ -1499,6 +1499,19 @@ impl FormatModule {
                 self.names[start..start + n].join(", ")
             ),
         }
+        // The first pass above passes every check on a call to a member it had not reached yet
+        // (typed `Any`; see "`Any` in registration"). `solve_batch_types` covers the type checks
+        // among those, but not a `Destructure`'s irrefutability, so the first pass is repeated
+        // now that every member's type is known.
+        for ix in start..start + n {
+            let mut scope = TypeScope::with_rec_types(&self.format_types);
+            for (arg_name, arg_type) in &self.args[ix] {
+                scope.push(arg_name.clone(), arg_type.clone());
+            }
+            if let Err(msg) = self.infer_format_type(&scope, &self.formats[ix]) {
+                panic!("Failed to solve type for {}: {msg}", self.names[ix]);
+            }
+        }
     }
 
     pub fn get_name(&self, level: usize) -> &str {
@@ -5842,6 +5855,61 @@ mod test {
                     ),
                 ])
             })],
+        );
+    }
+
+    /// A batch whose first member destructures a value read through a call to a later sibling,
+    /// whose type registration's first pass does not know yet (`Any`). `pattern` is applied to
+    /// the sibling's `(u8, u8)` result.
+    fn define_destructure_of_later_sibling(
+        module: &mut FormatModule,
+        pattern: Pattern,
+    ) -> FormatRef {
+        use crate::helper::{chain, compute, expr_destruct, tuple, var};
+
+        let [first, _pair] = module.define_batch_with(
+            ["test.destructure_first", "test.pair"],
+            [
+                Box::new(move |&[_first, pair]: &[FormatRef; 2]| {
+                    chain(
+                        pair.call(),
+                        "p",
+                        compute(expr_destruct(var("p"), pattern, var("x"))),
+                    )
+                }),
+                Box::new(|_: &[FormatRef; 2]| tuple([Format::ANY_BYTE, Format::ANY_BYTE])),
+            ],
+        );
+        first
+    }
+
+    /// An irrefutable pattern on a value whose type is not known yet on registration's first pass
+    /// is accepted.
+    #[test]
+    fn destructure_of_not_yet_inferred_value_is_accepted() {
+        use crate::helper::bind;
+
+        let mut module = FormatModule::new();
+        let first = define_destructure_of_later_sibling(
+            &mut module,
+            Pattern::Tuple(vec![bind("x"), Pattern::Wildcard]),
+        );
+        assert_eq!(module.get_format_type(first.get_level()), &ValueType::U8);
+        let prog = super::decoder::Compiler::compile_program(&module, &first.call()).unwrap();
+        assert!(prog.run(ReadCtxt::new(b"ab")).is_ok());
+    }
+
+    /// A refutable pattern on such a value is still rejected at registration, once the batch's
+    /// types are solved.
+    #[test]
+    #[should_panic(expected = "is refutable")]
+    fn refutable_destructure_of_not_yet_inferred_value_is_rejected() {
+        use crate::helper::bind;
+
+        let mut module = FormatModule::new();
+        let _ = define_destructure_of_later_sibling(
+            &mut module,
+            Pattern::Tuple(vec![bind("x"), Pattern::U8(0)]),
         );
     }
 
