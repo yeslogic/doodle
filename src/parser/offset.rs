@@ -410,18 +410,23 @@ impl ViewStack {
         Err(StateError::Parser(ParserStateError::NoRecovery.logged()))
     }
 
-    /// Removes the topmost `Lens::Scan` and every lens above it, returning its checkpoint and the lenses above it.
-    fn unstack_scan(&mut self) -> Result<(ByteOffset, Vec<Lens>), StateError> {
+    /// Removes the topmost `Lens::Scan` and every lens above it, returning its checkpoint, its
+    /// count of skipped positions, and the lenses above it.
+    fn unstack_scan(&mut self) -> Result<(ByteOffset, usize, Vec<Lens>), StateError> {
         let ix = self
             .stack
             .iter()
             .rposition(|l| matches!(l, Lens::Scan { .. }))
             .ok_or(StateError::Parser(ParserStateError::NoScan.logged()))?;
         let above = self.stack.split_off(ix + 1);
-        let Some(Lens::Scan { checkpoint }) = self.stack.pop() else {
+        let Some(Lens::Scan {
+            checkpoint,
+            skipped,
+        }) = self.stack.pop()
+        else {
             unreachable!()
         };
-        Ok((checkpoint, above))
+        Ok((checkpoint, skipped, above))
     }
 }
 
@@ -458,6 +463,9 @@ pub enum Lens {
     /// A recovery point, advancing forward by one position after each failed attempt.
     Scan {
         checkpoint: ByteOffset,
+        /// The number of positions skipped so far (failed attempts), returned by
+        /// `BufferOffset::close_scan` as the count `SkipTo` yields.
+        skipped: usize,
     },
     /// Random-access Seek, pushed onto the `ViewStack` whenever a seek is performed.
     ///
@@ -504,7 +512,7 @@ impl Lens {
         match self {
             Lens::Alts { checkpoint }
             | Lens::PeekNot { checkpoint }
-            | Lens::Scan { checkpoint } => Some(*checkpoint),
+            | Lens::Scan { checkpoint, .. } => Some(*checkpoint),
             Lens::Peek { .. } | Lens::Slice { .. } | Lens::Seek { .. } => None,
         }
     }
@@ -828,8 +836,15 @@ impl BufferOffset {
 
     /// Creates and pushes a new [`Lens::Scan`] to the internal [`ViewStack`]
     pub(crate) fn open_scan(&mut self) {
+        self.push_scan(0);
+    }
+
+    fn push_scan(&mut self, skipped: usize) {
         let checkpoint = self.current_offset;
-        let scan = Lens::Scan { checkpoint };
+        let scan = Lens::Scan {
+            checkpoint,
+            skipped,
+        };
         self.view_stack.push_lens(scan);
     }
 
@@ -842,17 +857,17 @@ impl BufferOffset {
     /// the scan lens is not put back, and the overrun error propagates as the failure
     /// of the entire SkipTo
     pub(crate) fn retry_scan(&mut self) -> PResult<()> {
-        let (checkpoint, _abandoned) = self.view_stack.unstack_scan()?;
+        let (checkpoint, skipped, _abandoned) = self.view_stack.unstack_scan()?;
         self.current_offset = checkpoint;
         self.try_increment(1)?;
-        self.open_scan();
+        self.push_scan(skipped + 1);
         Ok(())
     }
 
     /// After a successful parse of `F` for `SkipTo(f)`, drop the Scan lens while
-    /// preserving the current offset.
-    pub(crate) fn close_scan(&mut self) -> PResult<()> {
-        let (_, above) = self.view_stack.unstack_scan()?;
+    /// preserving the current offset, returning the number of positions skipped before the match.
+    pub(crate) fn close_scan(&mut self) -> PResult<usize> {
+        let (_, skipped, above) = self.view_stack.unstack_scan()?;
         for lens in above {
             match lens {
                 Lens::Alts { .. }
@@ -867,7 +882,7 @@ impl BufferOffset {
                 }
             }
         }
-        Ok(())
+        Ok(skipped)
     }
 
     /// Gracefully closes a speculative parse (generally, [`Lens::Peek`]).

@@ -427,26 +427,18 @@ pub fn try_retry_scan(parser: RustExpr) -> RustExpr {
     try_(call!(parser, retry_scan))
 }
 
-/// Model RustExpr for teardown of `Format::SkipTo` after a successful attempt (try-call)
-pub fn try_close_scan(parser: RustExpr) -> RustExpr {
-    try_(call!(parser, close_scan))
-}
-
-/// RustStmt for `<ident> = <ident> + 1;`
-pub fn incr_counter(ident: &'static str) -> RustStmt {
-    RustStmt::Reassign(
-        lbl(ident),
-        RustExpr::add(RustExpr::local(ident), RustExpr::num_lit(1usize)),
-    )
-}
-
-/// RustStmt for `let mut <ident> : <ty> = 0;`
-pub fn let_mut_counter(ident: &'static str, ty: NumType) -> RustStmt {
+/// RustStmt for `let <ident>: <ty> = parser.close_scan(<trace>)?;`, the teardown of
+/// `Format::SkipTo` after a successful attempt, binding the number of positions skipped.
+///
+/// The parser counts the skipped positions itself, so no counter is in scope while the inner
+/// format is parsed (where it could shadow a user variable of the same name), and it fails the
+/// parse, rather than overflowing, if the count does not fit in `ty`.
+pub fn let_close_scan(ident: &'static str, ty: NumType, parser: RustExpr, trace: u64) -> RustStmt {
     RustStmt::Let(
-        Mut::Mutable,
+        Mut::Immutable,
         lbl(ident),
         Some(RustType::from(ty)),
-        RustExpr::num_lit(0usize),
+        try_(call!(parser, close_scan, RustExpr::u64lit(trace))),
     )
 }
 

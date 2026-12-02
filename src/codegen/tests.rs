@@ -1420,3 +1420,66 @@ mod fixture_gen {
         std::fs::write(dest, src).expect("failed to regenerate tests/recursion/mod.rs");
     }
 }
+
+/// Tests of the code generated for `Format::SkipTo`, and the `Parser` API it calls.
+mod skip_to {
+    use super::*;
+    use crate::helper::{chain, is_byte, repeat_count};
+    use crate::parser::{Parser, error::ParseError};
+
+    /// A user variable named as the generated code's skip count (`skipped`) still refers to the
+    /// user's value inside the scanned format: the count is bound only after a match, so it does
+    /// not shadow it there.
+    #[test]
+    fn count_does_not_shadow_user_variable() {
+        let mut module = FormatModule::new();
+        let f = module.define_format(
+            "test.skip_capture",
+            chain(
+                Format::ANY_BYTE,
+                "skipped",
+                Format::SkipTo(Box::new(chain(
+                    repeat_count(var("skipped"), ANY_BYTE),
+                    "_",
+                    is_byte(b'Z'),
+                ))),
+            ),
+        );
+        let src = produce_string_gencode(&module, &f.call());
+        let user_use = src.find("0..skipped").expect("user's `skipped` is used");
+        let count_bind = src.find("close_scan").expect("count is bound at close_scan");
+        assert!(
+            !src.contains("let mut skipped") && user_use < count_bind,
+            "source was:\n{src}"
+        );
+    }
+
+    /// Runs the `Parser` calls the generated code makes for `SkipTo(is_byte(b'Z'))` over
+    /// `n` zero bytes and a `Z`, yielding the count as a `T`.
+    fn scan_count<T: TryFrom<usize>>(n: usize) -> Result<T, ParseError> {
+        let mut input = vec![0u8; n];
+        input.push(b'Z');
+        let mut p = Parser::new(&input);
+        p.open_scan();
+        loop {
+            match p.read_byte() {
+                Ok(b'Z') => return p.close_scan(0),
+                _ => p.retry_scan()?,
+            }
+        }
+    }
+
+    /// The count is the number of positions skipped, and fails the parse, rather than
+    /// overflowing, when it does not fit its type (the interpreter fails on such a count too).
+    #[test]
+    fn count_fails_when_out_of_range() {
+        assert_eq!(scan_count::<u8>(0).ok(), Some(0));
+        assert_eq!(scan_count::<u8>(255).ok(), Some(255));
+        assert!(matches!(
+            scan_count::<u8>(256),
+            Err(ParseError::UnsoundOperation(..))
+        ));
+        assert_eq!(scan_count::<u16>(300).ok(), Some(300));
+        assert_eq!(scan_count::<u64>(300).ok(), Some(300));
+    }
+}
