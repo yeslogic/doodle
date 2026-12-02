@@ -1505,12 +1505,13 @@ impl Decoder {
             .eval_value_with_loc(scope)
             .and_then(|v| v.try_as_usize())
             .trace_eval(|| ("Slice(expr)", format!("{expr:?}")))?;
-        let (slice, input) = input.split_at(size).ok_or(
+        let (mut slice, input) = input.split_at(size).ok_or(
             input
                 .kind()
                 .overrun(size, input.offset())
                 .with_trace(("Slice(create)", format!("{:?}->{size}", expr))),
         )?;
+        slice.mark_kind(BufferKind::Slice);
         Ok(try_with!(a.parse_with_loc(program, scope, slice) => ("Slice(parse)", format!("{:?}", a)))
             .map(|(v, _)| (v, input)))
     }

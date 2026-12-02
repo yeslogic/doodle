@@ -5993,6 +5993,34 @@ mod test {
         );
     }
 
+    /// Reading past the end of a `Slice` is reported as a slice overrun by both interpreters
+    /// (`Program::run` and `Program::run_with_loc`).
+    #[test]
+    fn slice_overrun_reports_slice_buffer_in_both_interpreters() {
+        use crate::helper::repeat_count;
+
+        let mut module = FormatModule::new();
+        let f = module.define_format(
+            "test.slice_overrun",
+            Format::Slice(
+                Box::new(Expr::U8(4)),
+                Box::new(repeat_count(Expr::U8(5), Format::ANY_BYTE)),
+            ),
+        );
+        let prog = super::decoder::Compiler::compile_program(&module, &f.call()).unwrap();
+        let input = [0u8; 8];
+        let errs = [
+            format!("{:?}", prog.run(ReadCtxt::new(&input)).unwrap_err()),
+            format!(
+                "{:?}",
+                prog.run_with_loc(ReadCtxt::new(&input)).unwrap_err()
+            ),
+        ];
+        for err in errs {
+            assert!(err.contains("buffer_kind: Slice"), "{err}");
+        }
+    }
+
     /// Batch registration's own inference types a member's references to itself (and to later
     /// siblings) as the `ValueType::Any` placeholder, which `ValueType::unify` accepts, so it lets
     /// a comparison of peano's recursive field against a `u8` through; the interpreter panics on
