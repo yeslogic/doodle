@@ -91,7 +91,7 @@ pub mod object_api {
                 None => None,
                 Some(params) => match &params.lt_params[..] {
                     [] => None,
-                    [_lt] => Some(Box::new(DefParams::from_lt(lbl(IMPL_LIFETIME)))),
+                    [_lt] => Some(Box::new(DefParams::from_lt(LtIdent::new(IMPL_LIFETIME)))),
                     _ => unreachable!(
                         "unexpected number of lifetime parameters encountered during {trait_name} trait-impl generation: {on_type:?}"
                     ),
@@ -121,7 +121,7 @@ pub mod object_api {
                 };
                 // NOTE - the body may change as the trait is redesigned in future iterations
                 let def_gat_args = {
-                    let params = Some(Box::new(DefParams::from_lt(lbl(GAT_LIFETIME))));
+                    let params = Some(Box::new(DefParams::from_lt(LtIdent::new(GAT_LIFETIME))));
                     let rhs = convert_extra_args(extra_args);
                     let decl = TraitItem::AssocType(lbl("Args"), params, Box::new(rhs));
                     decl
@@ -131,14 +131,14 @@ pub mod object_api {
                     let rhs = selftype_with_lt(lt(GAT_LIFETIME));
                     TraitItem::AssocType(
                         lbl("Output"),
-                        Some(Box::new(DefParams::from_lt(lbl(GAT_LIFETIME)))),
+                        Some(Box::new(DefParams::from_lt(LtIdent::new(GAT_LIFETIME)))),
                         Box::new(rhs),
                     )
                 };
 
                 let def_method_parse = {
                     let params = Some(DefParams {
-                        lt_params: vec![lbl(METHOD_LIFETIME)],
+                        lt_params: vec![LtIdent::new(METHOD_LIFETIME)],
                         ty_params: vec![],
                     });
                     let sig = {
@@ -146,7 +146,7 @@ pub mod object_api {
                             let arg0 = {
                                 let name = lbl("p");
                                 let ty = {
-                                    let parser_lt = Some(&lt(METHOD_LIFETIME));
+                                    let parser_lt = Some(&LtIdent::new(METHOD_LIFETIME));
                                     super::parser_param_type(parser_lt)
                                 };
                                 (name, ty)
@@ -370,7 +370,7 @@ pub mod smallsorts {
                     let mut dep_impls = Vec::new();
                     let mut recursed = BTreeSet::new();
                     let read_unchecked_method = {
-                        let method_lt = Label::Borrowed("'a");
+                        let method_lt = LtIdent::new("'a");
                         let body = {
                             let mut stmts = Vec::with_capacity(fields.len() + 1);
                             let mut field_inits = Vec::with_capacity(fields.len());
@@ -431,7 +431,9 @@ pub mod smallsorts {
                                 Mut::Mutable,
                                 RustType::Verbatim(
                                     Label::Borrowed("ReadCtxt"),
-                                    Some(Box::new(UseParams::from_lt(lt(method_lt.clone())))),
+                                    Some(Box::new(UseParams::from_lt(RustLt::Named(
+                                        method_lt.clone(),
+                                    )))),
                                 ),
                             );
                             let ret = on_type.clone();
@@ -500,7 +502,7 @@ pub mod smallsorts {
                             Constructor::Compound(name.clone(), variant_label),
                             StructExpr::Tuple(vec![inner_read]),
                         );
-                        let method_lt = Label::Borrowed("'a");
+                        let method_lt = LtIdent::new("'a");
                         let body = vec![RustStmt::Return(ReturnKind::Implicit, construct)];
                         let sig = {
                             let arg_type = RustType::borrow_of(
@@ -508,7 +510,9 @@ pub mod smallsorts {
                                 Mut::Mutable,
                                 RustType::Verbatim(
                                     Label::Borrowed("ReadCtxt"),
-                                    Some(Box::new(UseParams::from_lt(lt(method_lt.clone())))),
+                                    Some(Box::new(UseParams::from_lt(RustLt::Named(
+                                        method_lt.clone(),
+                                    )))),
                                 ),
                             );
                             let ret = on_type.clone();

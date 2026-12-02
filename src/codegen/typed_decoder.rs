@@ -20,7 +20,7 @@ use super::{
     GTFormat,
     typed_format::{TypedDynFormat, TypedExpr, TypedFormat},
 };
-use super::{PrimType, RustLt, RustType};
+use super::{PrimType, RustType};
 
 impl<TypeRep> CallIndices for TypedDecoderExt<TypeRep> {
     fn for_each_call_mut(&mut self, f: &mut dyn FnMut(&mut usize)) {
@@ -483,8 +483,8 @@ impl<'a> GTCompiler<'a> {
                             .chain(arg_views.into_iter().map(|(lab, _)| {
                                 (
                                     lab.clone(),
-                                    GenType::Inline(RustType::ViewObject(RustLt::Parametric(
-                                        Label::Borrowed(super::model::DEFAULT_LT),
+                                    GenType::Inline(RustType::ViewObject(super::rust_ast::lt(
+                                        super::model::DEFAULT_LT,
                                     ))),
                                 )
                             }))

@@ -142,6 +142,8 @@ impl Rebindable for RustEntity {
                     }
                 }
             }
+            // macro names are fixed by the engine and never subject to rebinding
+            RustEntity::Macro(_) => {}
         }
     }
 }

@@ -319,7 +319,7 @@ impl CodeGen {
                     });
                     let placeholder = RustTypeDecl {
                         def: RustTypeDef::Struct(RustStruct::Record(Vec::new())),
-                        lt: needs_lt.then(|| lt.clone()),
+                        lt: lt.as_named().filter(|_| needs_lt).cloned(),
                     };
                     // Only push on the first reservation: at that point `ix == len`.
                     // Subsequent self-refs (Same(r) path) must not push again.
@@ -351,7 +351,7 @@ impl CodeGen {
                 // verdict here, so the placeholder's promised `lt` (already baked into whatever
                 // field embedded it) matches what this decl actually ends up declaring.
                 if let Some(true) = self.recursion_lt_needed.remove(&var) {
-                    lt_bound = Some(lt.clone());
+                    lt_bound = lt.as_named().cloned();
                 }
                 let rt_def = RustTypeDef::Struct(RustStruct::Record(rt_fields));
                 let rt_decl = RustTypeDecl {
@@ -402,7 +402,7 @@ impl CodeGen {
                     });
                     let placeholder = RustTypeDecl {
                         def: RustTypeDef::Enum(Vec::new()),
-                        lt: needs_lt.then(|| lt.clone()),
+                        lt: lt.as_named().filter(|_| needs_lt).cloned(),
                     };
                     // Only push on the first reservation: at that point `ix == len`.
                     // Subsequent self-refs (Same(r) path) must not push again.
@@ -475,7 +475,7 @@ impl CodeGen {
                 }
                 let reservation = self.in_progress.remove(&var).unwrap();
                 if let Some(true) = self.recursion_lt_needed.remove(&var) {
-                    lt_bound = Some(lt.clone());
+                    lt_bound = lt.as_named().cloned();
                 }
                 let rt_def = RustTypeDef::Enum(rt_vars);
                 let rt_decl = RustTypeDecl {
@@ -563,7 +563,7 @@ impl CodeGen {
                     SeqBorrowHint::Empty => {
                         log::warn!("found empty-sequence hint during code-generation");
                         CompType::Borrow(
-                            Some(RustLt::Parametric("'static".into())),
+                            Some(RustLt::Static),
                             Mut::Immutable,
                             Box::new(CompType::RawSlice(Box::new(inner)).into()),
                         )
@@ -1537,7 +1537,7 @@ fn embed_expr(expr: &GTExpr, info: ExprInfo) -> RustExpr {
                         feature = "embed_destructure_always_fallback" => {
                             (ck == Refutability::Indeterminate).then(|| {
                                 Box::new(RustStmt::Expr(
-                                    RustExpr::local("unreachable!").call_with([]),
+                                    RustExpr::macro_fn("unreachable").call_with([]),
                                 ))
                             })
                         }
@@ -1585,7 +1585,7 @@ fn embed_expr(expr: &GTExpr, info: ExprInfo) -> RustExpr {
                 Arith::BoolOr => InfixOperator::BoolOr,
                 Arith::Add => InfixOperator::Add,
                 Arith::Sub => {
-                    alt.replace(RustExpr::local("try_sub!").call_with([
+                    alt.replace(RustExpr::macro_fn("try_sub").call_with([
                         x.clone(),
                         y.clone(),
                         RustExpr::u64lit(get_trace(&())),
@@ -4899,9 +4899,9 @@ pub fn generate_code(module: &FormatModule, top_format: &Format) -> impl ToFragm
                                 Box::new(RustType::Atom(AtomType::TypeRef(LocalType::LocalDef(
                                     *ix,
                                     name.clone(),
-                                    type_decl
-                                        .lt_param()
-                                        .map(|lt| Box::new(UseParams::from_lt(lt.clone()))),
+                                    type_decl.lt_param().map(|lt| {
+                                        Box::new(UseParams::from_lt(RustLt::Named(lt.clone())))
+                                    }),
                                 )))),
                                 type_parse_info,
                             ),
@@ -4925,7 +4925,7 @@ pub fn generate_code(module: &FormatModule, top_format: &Format) -> impl ToFragm
                         name.clone(),
                         type_decl
                             .lt_param()
-                            .map(|lt| Box::new(UseParams::from_lt(lt.clone()))),
+                            .map(|lt| Box::new(UseParams::from_lt(RustLt::Named(lt.clone())))),
                     )))),
                     fixed_format_info,
                 );
@@ -4960,7 +4960,10 @@ pub fn generate_code(module: &FormatModule, top_format: &Format) -> impl ToFragm
     for (ix, ref mut decoder_fn) in sourcemap.decoder_skels.into_iter().enumerate() {
         decoder_fn.rebind(&table);
         if let Some(name) = &decoder_fn.adhoc_name {
-            let replacement_name = Label::from(format!("Decoder_{}", sanitize_label(name)));
+            let replacement_name = Label::from(format!(
+                "Decoder_{}",
+                rust_ast::ident::sanitize_label(name, false)
+            ));
             // If the ideal name already exists, prevent it from being reused
             if fn_renames.contains(&replacement_name) {
                 let _ = decoder_fn.adhoc_name.take();
@@ -5046,17 +5049,18 @@ where
             match t {
                 // if any of the dep-args are a view-object with an associated lifetime, capture that lifetime and store it in `arg_lt`
                 GenType::Inline(RustType::ViewObject(lt)) => {
-                    let _ = arg_lt.insert(lt);
-                    break;
+                    // NOTE - only named lifetimes are declarable; `'static` and `'_` need no parameter
+                    if let Some(ident) = lt.as_named() {
+                        let _ = arg_lt.insert(ident);
+                        break;
+                    }
                 }
                 _ => continue,
             }
         }
 
         let this_lt = self.ret_type.lt_param().or(arg_lt);
-        let params = this_lt
-            .as_ref()
-            .map(|lt| DefParams::from_lt(lt.as_ref().clone()));
+        let params = this_lt.map(|lt| DefParams::from_lt(lt.clone()));
         let input_varname = if self.depends_on_input() {
             "input"
         } else {
@@ -5912,11 +5916,8 @@ impl<'a> Elaborator<'a> {
 
     fn get_gt_from_index(&mut self, index: usize) -> GenType {
         let var = UVar::new(index);
-        self.codegen.lift_uvar(
-            &self.tc,
-            var,
-            &RustLt::Parametric(Label::Borrowed(model::DEFAULT_LT)),
-        )
+        self.codegen
+            .lift_uvar(&self.tc, var, &rust_ast::lt(model::DEFAULT_LT))
     }
 
     fn elaborate_num_tree(&mut self, n_expr: &NumExpr) -> TypedNumExpr<GenType> {
