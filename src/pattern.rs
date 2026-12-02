@@ -236,15 +236,19 @@ impl Pattern {
     /// Returns `true` if `self` matches every value of type `t`, as required of the pattern of an
     /// [`Expr::Destructure`].
     ///
-    /// Conservative: a pattern other than a binding or wildcard is deemed refutable against a type
-    /// whose shape is not known (`Any`, `NumericHole`), and every `Seq` pattern is refutable, as no
-    /// `ValueType` fixes the length of a sequence. A union type is taken as the exact set of
-    /// variants a value of that type may take, so a variant pattern is irrefutable against a
-    /// single-variant union.
+    /// Conservative: a pattern other than a binding or wildcard is deemed refutable against a
+    /// `NumericHole`, and every `Seq` pattern is refutable, as no `ValueType` fixes the length of a
+    /// sequence. A union type is taken as the exact set of variants a value of that type may take,
+    /// so a variant pattern is irrefutable against a single-variant union.
+    ///
+    /// Any pattern passes against `Any` and `Empty`, as in the other checks of registration's own
+    /// inference (see "`Any` in registration" in `lib.rs`). `Any` there is a batch member's type
+    /// not known yet; `FormatModule::infer_batch_types` repeats this check once it is.
     pub(crate) fn is_irrefutable_for(&self, scope: &TypeScope<'_>, t: &ValueType) -> bool {
         let t = scope.unfold(t.clone());
         match (self, &t) {
             (Pattern::Binding(_) | Pattern::Wildcard, _) => true,
+            (_, ValueType::Any | ValueType::Empty) => true,
             (Pattern::Tuple(ps), ValueType::Tuple(ts)) => {
                 ps.len() == ts.len()
                     && Iterator::zip(ps.iter(), ts.iter())
@@ -263,6 +267,7 @@ impl Pattern {
     pub(crate) fn is_irrefutable_for_ext(&self, t: &ValueTypeExt) -> bool {
         match (self, t) {
             (Pattern::Binding(_) | Pattern::Wildcard, _) => true,
+            (_, ValueTypeExt::Any | ValueTypeExt::Empty) => true,
             (Pattern::Tuple(ps), ValueTypeExt::Tuple(ts)) => {
                 ps.len() == ts.len()
                     && Iterator::zip(ps.iter(), ts.iter()).all(|(p, t)| p.is_irrefutable_for_ext(t))
