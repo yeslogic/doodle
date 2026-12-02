@@ -3,7 +3,7 @@ pub mod offset;
 pub mod util;
 pub mod view;
 
-use error::{DataStateError, PResult, ParseError, ParserStateError, StateError};
+use error::{DataStateError, PResult, ParseError, ParserStateError, StateError, TraceHash};
 use offset::{BufferOffset, ByteOffset};
 pub use view::View;
 
@@ -360,10 +360,17 @@ impl<'a> Parser<'a> {
     /// Leaves the offset as-is rather than returning to a checkpoint, and discards the 'scan'
     /// context and anything above it.
     ///
+    /// Returns the number of positions skipped before the match, as the count of `Format::SkipTo`
+    /// (typed `T`, as inferred for the count).
+    ///
     /// May error if improper state-management is witnessed in the unfinished contexts opened
-    /// within the to-be-closed Scan context.
-    pub fn close_scan(&mut self) -> Result<(), ParseError> {
-        self.offset.close_scan()
+    /// within the to-be-closed Scan context, or with [`ParseError::UnsoundOperation`] (tagged
+    /// `trace`) if the count does not fit in `T`, as the interpreter fails on such a count.
+    pub fn close_scan<T: TryFrom<usize>>(&mut self, trace: TraceHash) -> Result<T, ParseError> {
+        let skipped = self.offset.close_scan()?;
+        T::try_from(skipped).map_err(|_| {
+            ParseError::UnsoundOperation(Some("SkipTo count out of range for its type"), trace)
+        })
     }
 
     /// Returns the number of bytes that remain in the current, possibly slice-limited context.

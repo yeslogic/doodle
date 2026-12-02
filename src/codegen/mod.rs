@@ -4583,8 +4583,12 @@ impl ToAst for DerivedLogic<GTExpr> {
 
                 let dispatch = {
                     let on_ok = {
-                        let teardown =
-                            GenStmt::Embed(RustStmt::Expr(model::try_close_scan(ctxt.parser())));
+                        let teardown = GenStmt::Embed(model::let_close_scan(
+                            model::SKIP_COUNT,
+                            *count_type,
+                            ctxt.parser(),
+                            get_trace(&model::SKIP_COUNT),
+                        ));
                         let yield_result = GenStmt::Embed(RustStmt::Return(
                             ReturnKind::Keyword,
                             RustExpr::local_tuple([model::SKIP_COUNT, model::SKIP_OK_BIND])
@@ -4595,8 +4599,7 @@ impl ToAst for DerivedLogic<GTExpr> {
                     let on_err = {
                         let reset =
                             GenStmt::Embed(RustStmt::Expr(model::try_retry_scan(ctxt.parser())));
-                        let increment = GenStmt::Embed(model::incr_counter(model::SKIP_COUNT));
-                        GenBlock::from_parts(vec![reset, increment], None)
+                        GenBlock::from_parts(vec![reset], None)
                     };
                     RustControl::Match(
                         Box::new(RustExpr::local(model::SKIP_RES)),
@@ -4613,11 +4616,9 @@ impl ToAst for DerivedLogic<GTExpr> {
                     vec![attempt, GenStmt::Expr(GenExpr::Control(Box::new(dispatch)))],
                     None,
                 );
-                let init_counter =
-                    GenStmt::Embed(model::let_mut_counter(model::SKIP_COUNT, *count_type));
                 let setup = GenStmt::Embed(RustStmt::Expr(model::open_scan(ctxt.parser())));
                 let ctrl = GenStmt::Expr(GenExpr::Control(Box::new(RustControl::Loop(loop_body))));
-                GenBlock::from_parts(vec![init_counter, setup, ctrl], None).local_try()
+                GenBlock::from_parts(vec![setup, ctrl], None).local_try()
             }
             DerivedLogic::Permit(inner, expr) => {
                 let rhs = inner.to_ast(ctxt).abstracted_try();
