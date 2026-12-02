@@ -257,33 +257,35 @@ where
     slice.iter().rev().find(|x| f(x) == query)
 }
 
-/// As [`find_by_key_sorted`], for a byte-string key that `f` borrows from each element, ordered
-/// lexicographically.
+/// As [`find_by_key_sorted`], for a byte-string key ordered lexicographically. `f` borrows the key
+/// from each element when it is stored there, and otherwise builds it (`Cow::Owned`).
 pub fn find_by_bytes_key_sorted<'a, T>(
-    f: impl Fn(&T) -> &[u8],
+    f: impl Fn(&T) -> Cow<'_, [u8]>,
     query: &[u8],
     slice: &'a [T],
 ) -> Option<&'a T> {
-    let ix = slice.partition_point(|x| f(x) < query);
-    slice.get(ix).filter(|x| f(x) == query)
+    let ix = slice.partition_point(|x| f(x).as_ref() < query);
+    slice.get(ix).filter(|x| f(x).as_ref() == query)
 }
 
-/// As [`find_by_key_first`], for a byte-string key that `f` borrows from each element.
+/// As [`find_by_key_first`], for a byte-string key, borrowed or built as in
+/// [`find_by_bytes_key_sorted`].
 pub fn find_by_bytes_key_first<'a, T>(
-    f: impl Fn(&T) -> &[u8],
+    f: impl Fn(&T) -> Cow<'_, [u8]>,
     query: &[u8],
     slice: &'a [T],
 ) -> Option<&'a T> {
-    slice.iter().find(|x| f(x) == query)
+    slice.iter().find(|x| f(x).as_ref() == query)
 }
 
-/// As [`find_by_key_last`], for a byte-string key that `f` borrows from each element.
+/// As [`find_by_key_last`], for a byte-string key, borrowed or built as in
+/// [`find_by_bytes_key_sorted`].
 pub fn find_by_bytes_key_last<'a, T>(
-    f: impl Fn(&T) -> &[u8],
+    f: impl Fn(&T) -> Cow<'_, [u8]>,
     query: &[u8],
     slice: &'a [T],
 ) -> Option<&'a T> {
-    slice.iter().rev().find(|x| f(x) == query)
+    slice.iter().rev().find(|x| f(x).as_ref() == query)
 }
 
 pub fn u16le(input: (u8, u8)) -> u16 {

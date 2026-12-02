@@ -1240,7 +1240,8 @@ mod fixture_gen {
     }
 
     /// `FindByKey` in each mode, on integer keys and on byte-string keys both owned (`Vec<u8>`, from
-    /// a `RepeatCount`) and borrowed (a slice, from `CaptureBytes`): the key closures and prelude
+    /// a `RepeatCount`) and borrowed (a slice, from `CaptureBytes`), and on a byte-string key the
+    /// closure builds (a temporary it cannot return a borrow of): the key closures and prelude
     /// calls must type-check, or `tests/find_by_key/mod.rs` fails to compile, and pick the entry
     /// `tests/find_by_key/codegen_tests.rs` expects.
     ///
@@ -1313,6 +1314,25 @@ mod fixture_gen {
                     Expr::U8(7),
                     var("owned"),
                 )),
+            ));
+        }
+        // a key the closure builds rather than reads from the element: `k` reversed ("ba", "ba",
+        // "dc", still sorted)
+        let reversed_k = |e: Expr| {
+            let k = || record_proj(e.clone(), "k");
+            Expr::Seq(vec![
+                index_unchecked(k(), Expr::U32(1)),
+                index_unchecked(k(), Expr::U32(0)),
+            ])
+        };
+        for (name, mode) in [
+            ("rev_sorted", KeySearch::Sorted),
+            ("rev_first", KeySearch::First),
+            ("rev_last", KeySearch::Last),
+        ] {
+            fields.push((
+                name,
+                compute(find_by_key(mode, reversed_k, lit(b"ba"), var("owned"))),
             ));
         }
         let main = module.define_format("test.main", record(fields));
@@ -1447,7 +1467,9 @@ mod skip_to {
         );
         let src = produce_string_gencode(&module, &f.call());
         let user_use = src.find("0..skipped").expect("user's `skipped` is used");
-        let count_bind = src.find("close_scan").expect("count is bound at close_scan");
+        let count_bind = src
+            .find("close_scan")
+            .expect("count is bound at close_scan");
         assert!(
             !src.contains("let mut skipped") && user_use < count_bind,
             "source was:\n{src}"
