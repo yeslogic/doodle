@@ -21,12 +21,10 @@ pub(crate) trait AsKey {
     fn eq_key(&self, other: &Self) -> Result<bool, EvalError>;
 }
 
-/// The elements of a byte-string key, or `None` if `v` is not a sequence.
-fn key_elems(v: &Value) -> Option<&SeqKind<Value>> {
-    match v.get_sequence()? {
-        ValueSeq::ValueSeq(elems) => Some(elems),
-        ValueSeq::IntRange(..) => unimplemented!("FindByKey: unimplemented on IntRange keys"),
-    }
+/// The elements of a byte-string key, stored or (for `EnumFromTo`) a range, or `None` if `v` is
+/// not a sequence.
+fn key_elems(v: &Value) -> Option<ValueSeq<'_, Value>> {
+    v.get_sequence()
 }
 
 impl AsKey for Value {
@@ -38,13 +36,14 @@ impl AsKey for Value {
             other.coerce_mapped_value().into_inner(),
         );
         if let (Some(xs), Some(ys)) = (key_elems(this), key_elems(that)) {
-            for (x, y) in xs.iter().zip(ys.iter()) {
-                let ord = x.compare_as_key(y)?;
+            let len_ord = xs.len().cmp(&ys.len());
+            for (x, y) in xs.into_iter().zip(ys) {
+                let ord = x.compare_as_key(&y)?;
                 if ord.is_ne() {
                     return Ok(ord);
                 }
             }
-            return Ok(xs.len().cmp(&ys.len()));
+            return Ok(len_ord);
         }
         let (this, that) =
             Value::to_uniform_integer_pair(this, that).map_err(EvalError::NumericConvert)?;
@@ -70,8 +69,8 @@ impl AsKey for Value {
             if xs.len() != ys.len() {
                 return Ok(false);
             }
-            for (x, y) in xs.iter().zip(ys.iter()) {
-                if !x.eq_key(y)? {
+            for (x, y) in xs.into_iter().zip(ys) {
+                if !x.eq_key(&y)? {
                     return Ok(false);
                 }
             }
