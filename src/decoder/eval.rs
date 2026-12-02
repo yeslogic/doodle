@@ -829,6 +829,39 @@ mod tests {
         assert_eq!(find_tag(KeySearch::Last, seq_u8(b"/W"), dict()), Some(2));
     }
 
+    /// A byte-string key or query built by `EnumFromTo` (a range, not stored elements) is
+    /// compared by content like any other.
+    #[test]
+    fn find_by_key_range_keys() {
+        let range = |lo: u8, hi: u8| Expr::EnumFromTo(b(Expr::U8(lo)), b(Expr::U8(hi)));
+        // keys "", "ab" and "b", in order
+        let entries = || {
+            vec![
+                (range(b'a', b'a'), 0),
+                (range(b'a', b'c'), 1),
+                (seq_u8(b"b"), 2),
+            ]
+        };
+        for mode in [KeySearch::Sorted, KeySearch::First, KeySearch::Last] {
+            assert_eq!(find_tag(mode, seq_u8(b""), entries()), Some(0), "{mode:?}");
+            assert_eq!(
+                find_tag(mode, seq_u8(b"ab"), entries()),
+                Some(1),
+                "{mode:?}"
+            );
+            assert_eq!(
+                find_tag(mode, range(b'b', b'c'), entries()),
+                Some(2),
+                "{mode:?}"
+            );
+            assert_eq!(
+                find_tag(mode, range(b'a', b'b'), entries()),
+                None,
+                "{mode:?}"
+            );
+        }
+    }
+
     /// A key or key byte read from parsed data may be wrapped (`Mapped`, `Branch`), and is compared
     /// as the value it wraps.
     #[test]
