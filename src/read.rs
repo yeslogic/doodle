@@ -125,15 +125,17 @@ impl<'a> ReadCtxt<'a> {
     /// and the second `ReadCtxt` starts at `offset + n` and extends to the end of the input.
     ///
     /// Returns `None` if the specified position is out of bounds, i.e., if `offset + n`
-    /// exceeds the length of the input.
+    /// exceeds the length of the input (including when it overflows `usize`, as an `n` read from
+    /// the input can).
     pub fn split_at(&self, n: usize) -> Option<(ReadCtxt<'a>, ReadCtxt<'a>)> {
-        if self.offset + n <= self.input.len() {
+        let mid = self.offset.checked_add(n)?;
+        if mid <= self.input.len() {
             let fst = ReadCtxt {
-                input: &self.input[..self.offset + n],
+                input: &self.input[..mid],
                 ..*self
             };
             let snd = ReadCtxt {
-                offset: self.offset + n,
+                offset: mid,
                 ..*self
             };
             Some((fst, snd))
@@ -711,7 +713,7 @@ impl<'a> ReadStream<'a> {
                 Some((Self { ctxt: ctxt0, mode }, Self { ctxt: ctxt1, mode }))
             }
             BinaryMode::Bits { .. } => {
-                let mid = ctxt.offset + n;
+                let mid = ctxt.offset.checked_add(n)?;
                 if mid <= self.len() {
                     let mid_bytes = mid.div_ceil(8);
                     let fst = Self {
@@ -943,6 +945,17 @@ mod tests {
         let end = fst.seek_to(531).unwrap();
         assert_eq!(end.remaining_len(), 0);
         assert_eq!(end.snapshot_buffer(Some(4)), [] as [u8; 0]);
+    }
+
+    /// A split so far ahead that `offset + n` overflows (e.g. a `Slice` length of `u64::MAX` read
+    /// from the input) is out of bounds, in either mode, rather than wrapping around.
+    #[test]
+    fn split_at_overflowing_length_is_out_of_bounds() {
+        let input = [0u8; 4];
+        let bytes = ReadStream::from_value(&input).seek_to(1).unwrap();
+        assert!(bytes.split_at(usize::MAX).is_none());
+        let bits = bytes.enter_bits().seek_to(3).unwrap();
+        assert!(bits.split_at(usize::MAX).is_none());
     }
 
     #[test]
