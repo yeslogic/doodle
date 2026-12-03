@@ -5955,6 +5955,16 @@ mod test {
         module.define_format("test.nested_bits", Format::Bits(Box::new(inner)));
     }
 
+    /// `Compiler::compile_one` skips registration, so it rejects a nested `Bits` itself rather than
+    /// leaving the interpreter to panic on entering bit mode a second time.
+    #[test]
+    fn nested_bits_is_rejected_by_compile_one() {
+        let inner = Format::Bits(Box::new(Format::ANY_BYTE));
+        let err = super::decoder::Compiler::compile_one(&Format::Bits(Box::new(inner)))
+            .expect_err("nested `Bits` should not compile");
+        assert!(err.to_string().contains("nested `Bits`"), "{err}");
+    }
+
     /// As above, where the inner `Bits` is in a level the outer `Bits` calls.
     #[test]
     #[should_panic(expected = "nested `Bits`")]
