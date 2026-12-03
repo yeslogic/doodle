@@ -153,15 +153,16 @@ pub enum Format {
     Pos,
     /// Skip the remainder of the stream, up until the end of input or the last available byte within a Slice
     SkipRemainder,
-    /// Skip bytes up to the first offset at which the format matches, then parse it there
+    /// Skip positions (bytes, or bits inside [`Format::Bits`]) up to the first offset at which
+    /// the format matches, then parse it there
     ///
-    /// Yields `(count, value)`: the number of bytes skipped before the match, and the value of
-    /// the format parsed there. `count` is typed as [`Format::Pos`] is (an unsigned integer
+    /// Yields `(count, value)`: the number of positions skipped before the match, and the value
+    /// of the format parsed there. `count` is typed as [`Format::Pos`] is (an unsigned integer
     /// defaulting to 64 bits).
     ///
     /// Equivalent to `S := UnionNondet[f, ANY_BYTE ~ S]` (with `count` incremented per skipped
-    /// byte), but decoded by iteration rather than recursion, so neither the number of bytes
-    /// skipped nor the lookahead of `f` is bounded.
+    /// position; inside `Bits`, `ANY_BYTE` reads one bit), but decoded by iteration rather than
+    /// recursion, so neither the number of positions skipped nor the lookahead of `f` is bounded.
     SkipTo(Box<Format>),
     /// Given an expression corresponding to a byte-sequence, decode it again using the provided Format. This can be used to reparse the initial decode of formats that output `Vec<u8>` or similar
     DecodeBytes(Box<Expr>, Box<Format>),
