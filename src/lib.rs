@@ -618,8 +618,9 @@ impl Expr {
                         child_scope
                             .push(name.clone(), ValueType::Tuple(vec![accum_type.clone(), t]));
                         let body_type = match expr.infer_type(&child_scope)? {
-                            ValueType::Any => {
-                                ValueType::Tuple(vec![ValueType::Any, ValueType::Any])
+                            // not inferred yet, or never returns: a pair of the same
+                            t @ (ValueType::Any | ValueType::Empty) => {
+                                ValueType::Tuple(vec![t.clone(), t])
                             }
                             t => t,
                         };
@@ -5917,6 +5918,30 @@ mod test {
         let _ = define_destructure_of_later_sibling(
             &mut module,
             Pattern::Tuple(vec![bind("x"), Pattern::U8(0)]),
+        );
+    }
+
+    /// A `FlatMapAccum` body that never returns (typed `Empty`, as a value bound from a `Fail` is)
+    /// is accepted, as a body typed `Any` is: `Empty` is a bottom type, so it fits the
+    /// `(accum, [elem])` pair the body must yield.
+    #[test]
+    fn flat_map_accum_with_empty_body_is_accepted() {
+        use crate::helper::{compute, flat_map_accum, lambda, var};
+
+        let body = flat_map_accum(
+            lambda("p", var("dead")),
+            Expr::U8(0),
+            ValueType::U8,
+            Expr::Seq(vec![Expr::U8(1)]),
+        );
+        let mut module = FormatModule::new();
+        module.define_format(
+            "test.flat_map_accum_empty_body",
+            Format::LetFormat(
+                Box::new(Format::Fail),
+                Label::Borrowed("dead"),
+                Box::new(compute(body)),
+            ),
         );
     }
 
