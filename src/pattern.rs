@@ -27,16 +27,20 @@ pub enum Pattern {
     Option(Option<Box<Pattern>>),
 }
 
-/// Returns `true` if `bounds` includes every value of the unsigned-integer type `b`.
+/// Returns `true` if `bounds` is exactly the value range of the unsigned-integer type `b`.
+///
+/// A range reaching past the type's maximum is not counted, as codegen's `is_pattern_irrefutable`
+/// does not count it either (and cannot print it as a pattern over the type).
 fn bounds_cover_base(bounds: &Bounds, b: BaseType) -> bool {
+    // compared in `u64`: on a 32-bit target, `u64::MAX as usize` would truncate to `u32::MAX`
     let type_max = match b {
-        BaseType::U8 => u8::MAX as usize,
-        BaseType::U16 => u16::MAX as usize,
-        BaseType::U32 => u32::MAX as usize,
-        BaseType::U64 => u64::MAX as usize,
+        BaseType::U8 => u8::MAX as u64,
+        BaseType::U16 => u16::MAX as u64,
+        BaseType::U32 => u32::MAX as u64,
+        BaseType::U64 => u64::MAX,
         BaseType::Bool | BaseType::Char => return false,
     };
-    bounds.min() == 0 && bounds.max().is_none_or(|max| max >= type_max)
+    bounds.min() == 0 && bounds.max().is_none_or(|max| max as u64 == type_max)
 }
 
 impl Pattern {
@@ -353,7 +357,7 @@ impl Pattern {
 #[cfg(test)]
 mod tests {
     use crate::helper::{bind, compute, expr_destruct, variant};
-    use crate::{Expr, FormatModule, Pattern};
+    use crate::{Bounds, Expr, FormatModule, Pattern};
 
     fn register(value: Expr, pattern: Pattern) {
         let mut module = FormatModule::new();
@@ -386,5 +390,36 @@ mod tests {
     #[test]
     fn single_variant_destructure_is_accepted() {
         register(variant("A", Expr::U8(1)), Pattern::variant("A", bind("x")));
+    }
+
+    #[test]
+    fn full_range_int_destructure_is_accepted() {
+        register(Expr::U8(1), Pattern::Int(Bounds::new(0, u8::MAX as usize)));
+        register(Expr::U8(1), Pattern::Int(Bounds::at_least(0)));
+    }
+
+    /// A range reaching past the type's maximum is refutable, as in codegen, which cannot print
+    /// such a range as a pattern over the type.
+    #[test]
+    #[should_panic(expected = "is refutable")]
+    fn int_destructure_past_type_max_is_rejected_at_registration() {
+        register(Expr::U8(1), Pattern::Int(Bounds::new(0, 1000)));
+    }
+
+    /// `0..=usize::MAX` covers `u64` only where `usize` is 64 bits wide. On a 32-bit target it
+    /// misses everything above `u32::MAX`, and before the comparison was done in `u64` it was
+    /// counted as covering. It always covers `u32`.
+    #[test]
+    fn usize_max_bound_covers_u64_only_on_64_bit() {
+        use crate::BaseType;
+        let full = Bounds::new(0, usize::MAX);
+        assert_eq!(
+            super::bounds_cover_base(&full, BaseType::U64),
+            usize::BITS == 64
+        );
+        assert!(super::bounds_cover_base(
+            &Bounds::new(0, u32::MAX as usize),
+            BaseType::U32
+        ));
     }
 }

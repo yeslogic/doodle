@@ -2246,12 +2246,17 @@ fn is_pattern_irrefutable(pat: &TypedPattern<GenType>) -> bool {
         TypedPattern::Int(
             GenType::Inline(RustType::Atom(AtomType::Prim(PrimType::Unsigned(uint)))),
             Bounds { min: 0, max },
-        ) => match uint {
-            MachineUint::U8 => max.is_none_or(|v| v == u8::MAX as usize),
-            MachineUint::U16 => max.is_none_or(|v| v == u16::MAX as usize),
-            MachineUint::U32 => max.is_none_or(|v| v == u32::MAX as usize),
-            MachineUint::U64 => max.is_none_or(|v| v == u64::MAX as usize),
-        },
+        ) => {
+            // compared in `u64`, as registration's `bounds_cover_base` does: on a 32-bit target,
+            // `u64::MAX as usize` would truncate to `u32::MAX`
+            let type_max = match uint {
+                MachineUint::U8 => u8::MAX as u64,
+                MachineUint::U16 => u16::MAX as u64,
+                MachineUint::U32 => u32::MAX as u64,
+                MachineUint::U64 => u64::MAX,
+            };
+            max.is_none_or(|v| v as u64 == type_max)
+        }
         _ => false, // all the other cases are prim-types that cover only one of N > 1 possible values
     }
 }
