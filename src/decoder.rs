@@ -788,6 +788,12 @@ impl<'a> Compiler<'a> {
                 Ok(Decoder::Slice(expr.clone(), da))
             }
             Format::Bits(a) => {
+                // registration rejects this too, but `compile_one` compiles without registering
+                if a.reaches_bits(self.module, &mut std::collections::HashSet::new()) {
+                    return Err(anyhow!(
+                        "nested `Bits`: the body of a `Bits` can reach another `Bits` on the same stream"
+                    ));
+                }
                 let da = Box::new(self.compile_format(a, Rc::new(Next::Empty))?);
                 Ok(Decoder::Bits(da))
             }
