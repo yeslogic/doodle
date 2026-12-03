@@ -7,10 +7,10 @@ pub(crate) mod ident;
 pub(crate) mod rebind;
 pub(crate) mod resolve;
 
-use ident::sanitize_label;
-pub(crate) use ident::LtIdent;
 use crate::numeric::elaborator::IntType as ExtIntType;
 use crate::numeric::elaborator::PrimInt as ExtPrimInt;
+pub(crate) use ident::LtIdent;
+use ident::sanitize_label;
 
 use crate::codegen::model::{DEFAULT_LT, READ_ARRAY_IS_COPY, VIEW_OBJECT_IS_COPY};
 use crate::output::{Fragment, FragmentBuilder};
@@ -1007,9 +1007,11 @@ impl RustType {
         match self {
             RustType::Atom(atom_type) => atom_type.lt_param(),
             RustType::AnonTuple(rust_types) => rust_types.iter().find_map(|t| t.lt_param()),
-            RustType::Verbatim(_, rust_params) => {
-                rust_params.as_deref()?.lt_params.iter().find_map(RustLt::as_named)
-            }
+            RustType::Verbatim(_, rust_params) => rust_params
+                .as_deref()?
+                .lt_params
+                .iter()
+                .find_map(RustLt::as_named),
             RustType::ReadArray(lt, _) | RustType::ViewObject(lt) => lt.as_named(),
         }
     }
@@ -1237,9 +1239,11 @@ impl AtomType {
     fn lt_param(&self) -> Option<&LtIdent> {
         match self {
             AtomType::TypeRef(local_type) => match local_type {
-                LocalType::LocalDef(_, _, params) => {
-                    params.as_deref()?.lt_params.iter().find_map(RustLt::as_named)
-                }
+                LocalType::LocalDef(_, _, params) => params
+                    .as_deref()?
+                    .lt_params
+                    .iter()
+                    .find_map(RustLt::as_named),
                 _ => None,
             },
             AtomType::Prim(..) | AtomType::Signed(..) => None,
@@ -1660,9 +1664,10 @@ impl CompType {
             CompType::RawSlice(t) => t.lt_param(),
             CompType::Option(t) => t.lt_param(),
             CompType::Result(t, _) => t.lt_param(),
-            CompType::Borrow(rust_lt, _, t) => {
-                rust_lt.as_ref().and_then(RustLt::as_named).or_else(|| t.lt_param())
-            }
+            CompType::Borrow(rust_lt, _, t) => rust_lt
+                .as_ref()
+                .and_then(RustLt::as_named)
+                .or_else(|| t.lt_param()),
             CompType::PhantomData(t) => t.lt_param(),
             CompType::RecBox(t) => t.lt_param(),
         }
@@ -1952,10 +1957,27 @@ impl ToFragment for RustPrimLit {
             RustPrimLit::Numeric(n) => n.to_fragment(),
             RustPrimLit::Char(c) => Fragment::DisplayAtom(Rc::new(*c))
                 .delimit(Fragment::Char('\''), Fragment::Char('\'')),
-            RustPrimLit::String(s) => Fragment::String(s.clone())
-                .delimit(Fragment::string("r#\""), Fragment::string("\"#")),
+            RustPrimLit::String(s) => {
+                let hashes = "#".repeat(raw_str_hashes(s));
+                Fragment::String(s.clone()).delimit(
+                    Fragment::string(format!("r{hashes}\"")),
+                    Fragment::string(format!("\"{hashes}")),
+                )
+            }
         }
     }
+}
+
+/// Number of `#`s a raw string literal around `s` needs: one more than the longest run of `#`s
+/// following a `"` in `s` (so `s` cannot end the literal early), and at least one.
+fn raw_str_hashes(s: &str) -> usize {
+    let longest = s
+        .split('"')
+        .skip(1)
+        .map(|rest| rest.len() - rest.trim_start_matches('#').len())
+        .max()
+        .unwrap_or(0);
+    longest + 1
 }
 
 /// Specification of a method to be called on a receiver object.
@@ -3806,11 +3828,11 @@ impl RustCatchAll {
         match self {
             RustCatchAll::PanicUnreachable { message } => (
                 MatchCaseLHS::Pattern(RustPattern::CatchAll(Some(Label::Borrowed("_other")))),
-                [RustStmt::Expr(RustExpr::macro_fn("unreachable").call_with([
-                    RustExpr::str_lit(format!(
+                [RustStmt::Expr(RustExpr::macro_fn("unreachable").call_with(
+                    [RustExpr::str_lit(format!(
                         "{message}match refuted with unexpected value {{_other:?}}"
-                    )),
-                ]))]
+                    ))],
+                ))]
                 .to_vec(),
             ),
             RustCatchAll::ReturnErrorValue { value } => (
@@ -4277,19 +4299,51 @@ where
 mod test {
     use super::*;
 
+    /// A string literal is printed raw with enough `#`s that its text cannot end it early (such
+    /// as a `FailWith` message containing `"#`), and with one `#` otherwise.
+    #[test]
+    fn str_lit_hashes_outnumber_quote_hash_runs() {
+        let print = |s: &str| RustExpr::str_lit(s.to_owned()).to_fragment().to_string();
+        assert_eq!(print("plain {x}"), r##"r#"plain {x}"#"##);
+        assert_eq!(
+            print("# not after a quote"),
+            r##"r#"# not after a quote"#"##
+        );
+        assert_eq!(
+            print(r##"expected "#" marker"##),
+            r###"r##"expected "#" marker"##"###
+        );
+        assert_eq!(
+            print(r###"a "## b "# c ""###),
+            r####"r###"a "## b "# c ""###"####
+        );
+    }
+
     /// Built-in lifetimes must not shadow a named lifetime occurring later in the same type,
     /// as only the latter needs to be declared by an enclosing type or function.
     #[test]
     fn lt_param_skips_builtin_lifetimes() {
         let view = RustType::ViewObject(lt("input"));
         let expect_input = |ty: RustType| {
-            assert_eq!(ty.lt_param().map(|id| id.name().as_ref()), Some("input"), "{ty:?}")
+            assert_eq!(
+                ty.lt_param().map(|id| id.name().as_ref()),
+                Some("input"),
+                "{ty:?}"
+            )
         };
 
         // `&'static View<'input>`
-        expect_input(RustType::borrow_of(Some(RustLt::Static), Mut::Immutable, view.clone()));
+        expect_input(RustType::borrow_of(
+            Some(RustLt::Static),
+            Mut::Immutable,
+            view.clone(),
+        ));
         // `&'_ View<'input>`
-        expect_input(RustType::borrow_of(Some(RustLt::Wild), Mut::Immutable, view.clone()));
+        expect_input(RustType::borrow_of(
+            Some(RustLt::Wild),
+            Mut::Immutable,
+            view.clone(),
+        ));
         // `(View<'static>, View<'input>)`
         expect_input(RustType::AnonTuple(vec![
             RustType::ViewObject(RustLt::Static),
