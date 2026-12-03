@@ -1201,7 +1201,12 @@ impl FormatModuleExt {
                                 "Maybe-predicate is not a bool-type: {x:?} ~ {other:?}"
                             )),
                         },
-                        MonoKind::Peek | MonoKind::SkipTo => self.infer_format_ext_type(scope, f),
+                        MonoKind::Peek => self.infer_format_ext_type(scope, f),
+                        // (count, value), as in `infer_format_type`
+                        MonoKind::SkipTo => Ok(ValueTypeExt::Tuple(vec![
+                            ValueTypeExt::NumericHole,
+                            self.infer_format_ext_type(scope, f)?,
+                        ])),
                         MonoKind::PeekNot => Ok(ValueTypeExt::UNIT),
                         MonoKind::Slice(len) => match len.infer_type_ext(scope)? {
                             t if t.is_unsigned_or_auto() => self.infer_format_ext_type(scope, f),
@@ -2223,5 +2228,18 @@ mod tests {
         };
         assert!(infer_ext(match_u8(poly_zero())).is_ok());
         assert!(infer_ext(match_u8(Expr::Bool(true))).is_err());
+    }
+
+    /// `SkipTo(f)` yields `(count, value)`, as `infer_format_type` (lib.rs) has it, not `f`'s value.
+    #[test]
+    fn ext_skip_to_yields_count_and_value() {
+        let f = Format::SkipTo(Box::new(Format::Byte(ByteSet::full())));
+        assert_eq!(
+            infer_ext(f).unwrap(),
+            ValueTypeExt::Tuple(vec![
+                ValueTypeExt::NumericHole,
+                ValueTypeExt::Base(BaseType::U8)
+            ])
+        );
     }
 }
