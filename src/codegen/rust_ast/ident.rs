@@ -84,12 +84,26 @@ pub(crate) fn sanitize_label(label: &Label, is_standalone: bool) -> Label {
     let ident = if label.chars().enumerate().all(|(ix, c)| is_valid(ix, c)) {
         label.clone()
     } else {
-        let ret = Label::from(replace_bad(label.as_ref()));
+        let replaced = replace_bad(label.as_ref());
+        // only invalid characters: `_` would be the wildcard, which cannot be read back, so spell
+        // out each character's codepoint instead (e.g. `-` as `_2d`, `!!` as `_21_21`)
+        let all_invalid = replaced == "_";
+        let ret = if all_invalid {
+            Label::from(
+                label
+                    .chars()
+                    .map(|c| format!("_{:x}", c as u32))
+                    .collect::<String>(),
+            )
+        } else {
+            Label::from(replaced)
+        };
         // conventional separators in format-names are remapped silently; anything else is unexpected
-        if label
-            .chars()
-            .enumerate()
-            .any(|(ix, c)| !is_valid(ix, c) && !is_silent_remap(c))
+        if all_invalid
+            || label
+                .chars()
+                .enumerate()
+                .any(|(ix, c)| !is_valid(ix, c) && !is_silent_remap(c))
         {
             log::warn!(
                 "[codegen::ident]: sanitize_label rewrote invalid identifier `{label}` as `{ret}`"
@@ -227,5 +241,23 @@ mod tests {
         assert_eq!(sanitize("union", true), "union");
         assert_eq!(sanitize("a.b", true), "a_b");
         assert_eq!(sanitize("try_sub!", true), "try_sub_");
+    }
+
+    /// A label made only of invalid characters must not sanitize to the wildcard `_`, which
+    /// cannot be read back; a label that is `_` itself stays the wildcard.
+    #[test]
+    fn sanitize_label_never_invents_wildcard() {
+        let sanitize = |s: &'static str| sanitize_label(&Label::Borrowed(s), true);
+        assert_eq!(sanitize("_"), "_");
+        for s in ["-", ".", "!!", "- ."] {
+            let ident = sanitize(s);
+            assert_ne!(ident, "_", "`{s}` sanitized to the wildcard");
+            assert!(
+                ident.chars().enumerate().all(|(ix, c)| is_valid(ix, c)),
+                "{ident}"
+            );
+        }
+        // distinct all-invalid labels stay distinct
+        assert_ne!(sanitize("-"), sanitize("."));
     }
 }
