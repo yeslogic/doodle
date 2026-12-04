@@ -371,6 +371,10 @@ impl<'a> ReadCtxt<'a> {
     }
 }
 
+/// The most bytes a bits-mode [`ReadStream`] holds, so that `input.len() * 8` cannot overflow
+/// `usize` (see [`ReadStream::enter_bits`]).
+const MAX_BITS_INPUT: usize = usize::MAX / 8;
+
 /// Wrapper around `ReadCtxt<'a>` that stores extra `Decoder`-specific metadata
 /// to avoid duplicating buffers for specialized parses.
 ///
@@ -378,7 +382,8 @@ impl<'a> ReadCtxt<'a> {
 ///
 /// In bits-mode, `ctxt.input` is re-sliced to begin at the byte where bits-mode was entered,
 /// and `ctxt.offset` is the bit-level cursor relative to that byte; the upper bound for the
-/// cursor is `ctxt.input.len() * 8 - trim` (see [`BinaryMode::Bits`]). Reusing `ctxt`'s own
+/// cursor is `ctxt.input.len() * 8 - trim` (see [`BinaryMode::Bits`]), which cannot overflow, as
+/// [`ReadStream::enter_bits`] caps `ctxt.input` at `usize::MAX / 8` bytes. Reusing `ctxt`'s own
 /// fields this way keeps `BinaryMode` to one byte, so `ReadStream` is only one word larger
 /// than `ReadCtxt`, which matters because it is passed by value through every parse frame.
 #[derive(Debug, Clone, Copy)]
@@ -798,12 +803,17 @@ impl<'a> ReadStream<'a> {
     ///
     /// This requires us to reslice the inner `ReadCtxt`, trimming leading bytes up to the value
     /// of `ctxt.offset` before we reset it to `0`.
+    ///
+    /// The re-sliced input is also capped at `usize::MAX / 8` bytes, so that every bit offset
+    /// into it (up to `input.len() * 8`) fits in a `usize`; bits past the cap read as an overrun.
+    /// This only matters on targets narrower than 64 bits.
     pub fn enter_bits(self) -> Self {
         let ReadStream { ctxt, mode } = self;
         match mode {
             BinaryMode::Bytes => {
+                let rem = ctxt.remaining();
                 let ctxt = ReadCtxt {
-                    input: ctxt.remaining(),
+                    input: &rem[..rem.len().min(MAX_BITS_INPUT)],
                     offset: 0,
                     ..ctxt
                 };
