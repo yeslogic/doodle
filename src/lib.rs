@@ -1849,35 +1849,26 @@ impl FormatModule {
             Format::Dynamic(name, dynformat, format) => {
                 match dynformat {
                     DynFormat::Huffman(lengths_expr, opt_values_expr) => {
-                        match lengths_expr.infer_type(scope)? {
-                            ValueType::Any => {}
-                            ValueType::Seq(t) => match &*t {
-                                &ValueType::U8 | &ValueType::U16 | &ValueType::Any => {}
-                                other => {
-                                    return Err(anyhow!(
-                                        "Huffman: expected U8 or U16, found {other:?}"
-                                    ));
+                        // a sequence of U8 or U16, where `Any` and `Empty` pass, here and as the
+                        // element type
+                        let check = |expr: &Expr| -> AResult<()> {
+                            let t = expr.infer_type(scope)?;
+                            match seq_elem_or_any(t.clone()) {
+                                Some(
+                                    ValueType::U8
+                                    | ValueType::U16
+                                    | ValueType::Any
+                                    | ValueType::Empty,
+                                ) => Ok(()),
+                                Some(other) => {
+                                    Err(anyhow!("Huffman: expected U8 or U16, found {other:?}"))
                                 }
-                            },
-                            other => {
-                                return Err(anyhow!("Huffman: expected Seq, found {other:?}"));
+                                None => Err(anyhow!("Huffman: expected Seq, found {t:?}")),
                             }
-                        }
+                        };
+                        check(lengths_expr)?;
                         if let Some(values_expr) = opt_values_expr {
-                            match values_expr.infer_type(scope)? {
-                                ValueType::Any => {}
-                                ValueType::Seq(t) => match &*t {
-                                    &ValueType::U8 | &ValueType::U16 | &ValueType::Any => {}
-                                    other => {
-                                        return Err(anyhow!(
-                                            "Huffman: expected U8 or U16, found {other:?}"
-                                        ));
-                                    }
-                                },
-                                other => {
-                                    return Err(anyhow!("Huffman: expected Seq, found {other:?}"));
-                                }
-                            }
+                            check(values_expr)?;
                         }
                     }
                 }
@@ -6046,6 +6037,43 @@ mod test {
                 )))),
             ),
         );
+    }
+
+    /// Huffman's lengths and values pass `Empty`, both as the whole type and as the element type,
+    /// like every other check in registration's type inference: a value of type `Empty` is never
+    /// produced, so the check holds vacuously.
+    #[test]
+    fn huffman_accepts_empty_lengths_and_values() {
+        use crate::helper::{repeat_count, var};
+
+        let mut module = FormatModule::new();
+        let dead = |label: &'static str, body: Format| {
+            Format::LetFormat(
+                Box::new(Format::Fail),
+                Label::Borrowed(label),
+                Box::new(body),
+            )
+        };
+        let dead_seq = |label: &'static str, body: Format| {
+            Format::LetFormat(
+                Box::new(repeat_count(Expr::U8(1), Format::Fail)),
+                Label::Borrowed(label),
+                Box::new(body),
+            )
+        };
+        // lengths of type `Empty`, values of type `Seq(Empty)`
+        let f = dead(
+            "lens",
+            dead_seq(
+                "vals",
+                Format::Dynamic(
+                    Label::Borrowed("h"),
+                    DynFormat::Huffman(Box::new(var("lens")), Some(Box::new(var("vals")))),
+                    Box::new(Format::Apply(Label::Borrowed("h"))),
+                ),
+            ),
+        );
+        module.define_format("test.huffman_empty", f);
     }
 
     /// Reading past the end of a `Slice` is reported as a slice overrun by both interpreters
