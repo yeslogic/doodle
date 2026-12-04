@@ -763,8 +763,12 @@ impl Format {
     /// enter bit mode while already in it (`ReadStream::enter_bits`).
     ///
     /// `DecodeBytes` parses a fresh byte stream and `Phantom` is never parsed, so neither is
-    /// descended into. Every other sub-format is, including those under `ParseFromView` (a view
-    /// may have been taken in bit mode), whether or not it can be reached on any input.
+    /// descended into. Every other sub-format is, whether or not it can be reached on any input.
+    ///
+    /// That includes the format under `ParseFromView`, as its view may have been taken in bit
+    /// mode. Which mode a view is in is not tracked, so this is conservative: a `Bits` under a
+    /// `ParseFromView` inside a `Bits` is rejected even when the view was taken in byte mode
+    /// (outside the `Bits`), and would parse.
     ///
     /// `visited` holds the levels already walked in this query, so each is walked once.
     pub(crate) fn reaches_bits(&self, module: &FormatModule, visited: &mut HashSet<usize>) -> bool {

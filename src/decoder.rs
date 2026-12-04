@@ -791,7 +791,8 @@ impl<'a> Compiler<'a> {
                 // registration rejects this too, but `compile_one` compiles without registering
                 if a.reaches_bits(self.module, &mut std::collections::HashSet::new()) {
                     return Err(anyhow!(
-                        "nested `Bits`: the body of a `Bits` can reach another `Bits` on the same stream"
+                        "nested `Bits`: the body of a `Bits` can reach another `Bits` on the same stream \
+                         (one under `ParseFromView` counts, whatever mode its view was taken in)"
                     ));
                 }
                 let da = Box::new(self.compile_format(a, Rc::new(Next::Empty))?);
