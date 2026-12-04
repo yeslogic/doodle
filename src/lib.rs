@@ -1753,7 +1753,8 @@ impl FormatModule {
             Format::Bits(a) => {
                 if a.reaches_bits(self, &mut HashSet::new()) {
                     return Err(anyhow!(
-                        "nested `Bits`: the body of a `Bits` can reach another `Bits` on the same stream"
+                        "nested `Bits`: the body of a `Bits` can reach another `Bits` on the same stream \
+                         (one under `ParseFromView` counts, whatever mode its view was taken in)"
                     ));
                 }
                 self.infer_format_type(scope, a)
@@ -6025,6 +6026,25 @@ mod test {
                     Box::new(Format::Bits(Box::new(Format::ANY_BYTE))),
                 )),
             ))),
+        );
+    }
+
+    /// Which mode a view is in is not tracked, so a `Bits` under `ParseFromView` inside a `Bits` is
+    /// rejected even when the view was taken in byte mode, outside the outer `Bits`, and so would
+    /// parse. This pins that limitation (see `Format::reaches_bits`).
+    #[test]
+    #[should_panic(expected = "nested `Bits`")]
+    fn bits_under_parse_from_byte_view_inside_bits_is_rejected() {
+        let mut module = FormatModule::new();
+        module.define_format(
+            "test.byte_view_bits",
+            Format::LetView(
+                Label::Borrowed("v"),
+                Box::new(Format::Bits(Box::new(Format::ParseFromView(
+                    ViewExpr::var("v"),
+                    Box::new(Format::Bits(Box::new(Format::ANY_BYTE))),
+                )))),
+            ),
         );
     }
 
