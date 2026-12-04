@@ -1526,10 +1526,8 @@ impl Decoder {
         let Decoder::Bits(a) = self else {
             unreachable!()
         };
-        Ok(
-            try_with!(a.parse_with_loc(program, scope, input.enter_bits()) => ("Bits(parse)", format!("{a:?}")))
-                .map(|(v, bits)| (v, ReadStream::exit_bits(input, bits))),
-        )
+        try_with!(a.parse_with_loc(program, scope, input.enter_bits()) => ("Bits(parse)", format!("{a:?}")))
+            .join(|(v, bits)| Ok(WithErr::new((v, ReadStream::exit_bits(input, bits)?))))
     }
 
     #[inline(never)]
