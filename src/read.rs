@@ -1,6 +1,6 @@
 use serde::Serialize;
 
-use crate::{BaseKind, Endian, decoder::Value};
+use crate::{BaseKind, Endian, decoder::Value, error::BufferLimitError};
 
 /// The kind of buffer that a Decoder is currently operating on, which can be used to provide more context in error messages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -818,7 +818,9 @@ impl<'a> ReadStream<'a> {
 
     /// Finishes out a bit-stream and appropriately advances the outer byte-stream it was created from
     /// by skipping `n` positions where `n := celing(pos / 8)` (taking the bit cursor `pos` from `inner`).
-    pub fn exit_bits(outer: Self, inner: Self) -> Self {
+    ///
+    /// Returns an overrun error if `outer` has fewer than `n` bytes remaining.
+    pub fn exit_bits(outer: Self, inner: Self) -> Result<Self, BufferLimitError> {
         debug_assert!(matches!(outer.mode, BinaryMode::Bytes));
         match inner.mode {
             BinaryMode::Bytes => panic!("argument `inner` of exit_bits should not be byte-stream"),
@@ -826,8 +828,8 @@ impl<'a> ReadStream<'a> {
                 let bytes_read = inner.ctxt.offset.div_ceil(8);
                 let (_read, rem) = outer
                     .split_at(bytes_read)
-                    .expect("bad split_at in exit_bits");
-                rem
+                    .ok_or(outer.kind().overrun(bytes_read, outer.offset()))?;
+                Ok(rem)
             }
         }
     }
@@ -911,9 +913,22 @@ mod tests {
         assert_eq!(fst.skip_remainder().offset(), 11);
 
         // leaving bits-mode after 11 bits advances the outer stream by 2 bytes
-        let after = ReadStream::exit_bits(outer, fst_end);
+        let after = ReadStream::exit_bits(outer, fst_end).unwrap();
         assert_eq!(after.offset(), 3);
         assert_eq!(after.read_byte().unwrap().0, 0xBB);
+    }
+
+    /// Leaving bits-mode with a bit cursor past the outer stream's remaining bytes is an overrun
+    /// error rather than a panic.
+    #[test]
+    fn exit_bits_overrun_is_error() {
+        let input = [0u8; 4];
+        let outer = ReadStream::from_value(&input);
+        let (_, bits) = outer.enter_bits().split_at(17).unwrap();
+        // 17 bits needs 3 bytes; an outer stream with only 2 left cannot advance that far
+        let short = outer.seek_to(2).unwrap();
+        assert!(ReadStream::exit_bits(short, bits).is_err());
+        assert_eq!(ReadStream::exit_bits(outer, bits).unwrap().offset(), 3);
     }
 
     /// In either mode the snapshot starts where the cursor is (in bits-mode, at the byte holding
