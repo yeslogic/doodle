@@ -163,6 +163,20 @@ pub enum Format {
     /// Equivalent to `S := UnionNondet[f, ANY_BYTE ~ S]` (with `count` incremented per skipped
     /// position; inside `Bits`, `ANY_BYTE` reads one bit), but decoded by iteration rather than
     /// recursion, so neither the number of positions skipped nor the lookahead of `f` is bounded.
+    ///
+    /// # Policy: style-hints on projections
+    ///
+    /// When `f` is ASCII-hinted ([`StyleHint::AsciiStr`] or [`StyleHint::AsciiChar`]) and only the
+    /// parsed value is kept (`count` is projected away, by [`Format::Map`] or by
+    /// [`Format::LetFormat`] into [`Format::Compute`]), the projection as a whole must be wrapped
+    /// in the same hint, even if that duplicates the hint on `f`:
+    ///
+    /// ```text
+    /// hint(AsciiStr, map(SkipTo(hint(AsciiStr, f)), lambda("x", tuple_proj(var("x"), 1))))
+    /// ```
+    ///
+    /// The hint on `f` describes the second element of the tuple, and is not visible through the
+    /// projection: without the outer hint, the value prints as raw bytes.
     SkipTo(Box<Format>),
     /// Given an expression corresponding to a byte-sequence, decode it again using the provided Format. This can be used to reparse the initial decode of formats that output `Vec<u8>` or similar
     DecodeBytes(Box<Expr>, Box<Format>),
