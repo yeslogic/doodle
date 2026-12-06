@@ -1026,6 +1026,7 @@ impl Format {
             // Type-affecting wrapper - return Some(self)
             Format::Map(..) => Some(self),
             Format::LiftedOption(..) => Some(self),
+            Format::SkipTo(_) => Some(self),
 
             // Multiple paths - return Some(self)
             Format::Match(..) => Some(self),
@@ -1042,7 +1043,6 @@ impl Format {
             | Format::Let(.., inner)
             | Format::Dynamic(.., inner)
             | Format::DecodeBytes(.., inner)
-            | Format::SkipTo(inner)
             | Format::LetFormat(.., inner) => inner.as_inner_format(),
         }
     }
@@ -1156,6 +1156,28 @@ mod tests {
             );
         }
         assert!(!Format::Peek(Box::new(ascii())).is_ascii_string_format(&module));
+    }
+
+    /// `SkipTo` yields a `(count, value)` tuple, so it is never a character or a string, whatever
+    /// its inner format is.
+    #[test]
+    fn skip_to_is_not_text() {
+        let module = FormatModule::new();
+        let skip_to = |f| Format::SkipTo(Box::new(f));
+
+        let ascii_char = || Format::Hint(StyleHint::AsciiChar, Box::new(not_byte(0x00)));
+        assert!(ascii_char().is_ascii_char_format(&module));
+        assert!(!skip_to(ascii_char()).is_ascii_char_format(&module));
+        assert!(!repeat(skip_to(ascii_char())).is_ascii_string_format(&module));
+
+        let ascii_string = || mk_ascii_string(repeat(not_byte(0x00)));
+        assert!(ascii_string().is_ascii_string_format(&module));
+        assert!(!skip_to(ascii_string()).is_ascii_string_format(&module));
+
+        let utf8_char = || compute(Expr::AsChar(Box::new(Expr::U32(0x61))));
+        assert!(utf8_char().is_utf8_char_format(&module));
+        assert!(!skip_to(utf8_char()).is_utf8_char_format(&module));
+        assert!(!repeat(skip_to(utf8_char())).is_utf8_string_format(&module));
     }
 
     /// `lookahead_effect` must only call a format transparent when skipping it in a `Next` cannot

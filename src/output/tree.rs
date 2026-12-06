@@ -2704,4 +2704,48 @@ mod tests {
 )"#
         );
     }
+
+    /// A `SkipTo` over text is laid out as its `(count, value)` tuple, not as text.
+    #[test]
+    fn skip_to_text_renders_as_tuple() {
+        use crate::helper::{mk_ascii_string, not_byte, repeat};
+
+        let module = FormatModule::new();
+        let skip_to = |f| Format::SkipTo(Box::new(f));
+        let seq = |vs: Vec<Value>| Value::Seq(SeqKind::Strict(vs));
+        let render = |value: &Value, format: &Format| {
+            TreePrinter::new(&module)
+                .compile_decoded_value(value, format)
+                .to_string()
+        };
+
+        // an element of a sequence
+        let ascii_char = Format::Hint(StyleHint::AsciiChar, Box::new(not_byte(0x00)));
+        let value = seq(vec![Value::Tuple(vec![Value::U64(3), Value::U8(b'a')])]);
+        assert_eq!(
+            render(&value, &repeat(skip_to(ascii_char))),
+            r#"└── 0 :=
+    ├── 0 <- pos := 3
+    └── 1 <- ascii-char [!= 0] := a
+"#
+        );
+
+        // the payload of a variant
+        let ascii_string = mk_ascii_string(repeat(not_byte(0x00)));
+        let format = Format::Variant("v".into(), Box::new(skip_to(ascii_string)));
+        let value = Value::Variant(
+            "v".into(),
+            Box::new(Value::Tuple(vec![
+                Value::U64(3),
+                seq(vec![Value::U8(b'a')]),
+            ])),
+        );
+        assert_eq!(
+            render(&value, &format),
+            r#"└── v <- skip-to (ascii-str (repeat [!= 0])) :=
+    ├── 0 <- pos := 3
+    └── 1 <- ascii-str (repeat [!= 0]) := "a"
+"#
+        );
+    }
 }
