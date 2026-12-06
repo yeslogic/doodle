@@ -300,7 +300,9 @@ pub(crate) fn lzw_decode(data: &[u8], early_change: bool) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     loop {
         while nbits < width {
-            let &b = data.get(pos)?;
+            let Some(&b) = data.get(pos) else {
+                return Some(out);
+            };
             pos += 1;
             buf = (buf << 8) | u32::from(b);
             nbits += 8;
@@ -386,6 +388,15 @@ mod tests {
         let data = [0x80, 0x0B, 0x60, 0x50, 0x22, 0x0C, 0x0C, 0x85, 0x01];
         assert_eq!(lzw_decode(&data, true).as_deref(), Some(&b"-----A---B"[..]));
         assert_eq!(lzw_encode(b"-----A---B"), data);
+    }
+
+    /// Data without the end-of-data code ends where its whole codes do.
+    #[test]
+    fn lzw_decode_without_eod() {
+        // the spec example, less its last byte: the 7 codes before `257`, and 1 bit of it
+        let data = [0x80, 0x0B, 0x60, 0x50, 0x22, 0x0C, 0x0C, 0x85];
+        assert_eq!(lzw_decode(&data, true).as_deref(), Some(&b"-----A---B"[..]));
+        assert_eq!(lzw_decode(&[], true).as_deref(), Some(&b""[..]));
     }
 
     /// [`lzw_decode`] undoes the test encoder across the 9-, 10- and 11-bit code widths, and
