@@ -1061,7 +1061,7 @@ impl<'module> TreePrinter<'module> {
     }
 
     fn compile_parsed_ascii_char(v: &ParsedValue) -> Fragment {
-        let (_loc, b) = match v {
+        let (_loc, b) = match v.coerce_mapped_value() {
             ParsedValue::Flat(Parsed {
                 loc,
                 inner: Value::U8(b),
@@ -1081,7 +1081,7 @@ impl<'module> TreePrinter<'module> {
     }
 
     fn compile_ascii_char(v: &Value) -> Fragment {
-        let b = match v {
+        let b = match v.coerce_mapped_value().into_inner() {
             Value::U8(b) => *b,
             _ => panic!("expected U8 value, found {v}"),
         };
@@ -2747,5 +2747,60 @@ mod tests {
     └── 1 <- ascii-str (repeat [!= 0]) := "a"
 "#
         );
+    }
+
+    /// The policy on [`Format::SkipTo`]: a projection of the parsed value out of a `SkipTo` over
+    /// ASCII-hinted text only prints as text if the projection is itself given the hint.
+    #[test]
+    fn skip_to_projection_needs_outer_hint() {
+        use crate::decoder::Compiler;
+        use crate::helper::{byte_in, chain, compute, hint, lambda, map, repeat1, tuple_proj, var};
+        use crate::read::ReadCtxt;
+
+        // `format`'s parse of `12abc`, as printed without and with locations
+        let render = |format: &Format| {
+            let module = FormatModule::new();
+            let program = Compiler::compile_program(&module, format).unwrap();
+            let (value, _) = program.run(ReadCtxt::new(b"12abc")).unwrap();
+            let (parsed, _) = program.run_with_loc(ReadCtxt::new(b"12abc")).unwrap();
+            let mut printer = TreePrinter::new(&module);
+            (
+                printer.compile_decoded_value(&value, format).to_string(),
+                printer
+                    .compile_decoded_parsedvalue(&parsed, format)
+                    .to_string(),
+            )
+        };
+        let by_map = |f| map(f, lambda("x", tuple_proj(var("x"), 1)));
+        let by_chain = |f| chain(f, "x", compute(tuple_proj(var("x"), 1)));
+
+        let lower = || byte_in(b'a'..=b'z');
+        let ascii_str = |f| hint(StyleHint::AsciiStr, f);
+        let ascii_char = |f| hint(StyleHint::AsciiChar, f);
+        let skip_to_str = || Format::SkipTo(Box::new(ascii_str(repeat1(lower()))));
+        let skip_to_char = || Format::SkipTo(Box::new(ascii_char(lower())));
+
+        let bytes = "├── 0 := 97\n├── 1 := 98\n└── 2 := 99\n";
+        for projected in [by_map(skip_to_str()), by_chain(skip_to_str())] {
+            // the inner hint alone: a sequence of numbers
+            let (plain, located) = render(&projected);
+            assert_eq!(plain, bytes);
+            assert!(!located.contains("abc"), "{located}");
+            // with the hint duplicated around the projection: a string
+            let (plain, located) = render(&ascii_str(projected));
+            assert_eq!(plain, r#""abc""#);
+            assert!(located.starts_with(r#""abc""#), "{located}");
+        }
+
+        for projected in [by_map(skip_to_char()), by_chain(skip_to_char())] {
+            // the inner hint alone: a number
+            let (plain, located) = render(&projected);
+            assert_eq!(plain, "97");
+            assert!(located.starts_with("97"), "{located}");
+            // with the hint duplicated around the projection: a character
+            let (plain, located) = render(&ascii_char(projected));
+            assert_eq!(plain, "a");
+            assert_eq!(located, "'a'");
+        }
     }
 }
