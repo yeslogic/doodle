@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use anyhow::{Result as AResult, anyhow};
 use serde::Serialize;
@@ -328,12 +328,23 @@ impl ValueType {
         other: &ValueType,
         rec_types: &[ValueType],
     ) -> Result<ValueType, UnificationError<ValueType>> {
-        self.unify_rec(other, rec_types, &mut HashSet::new())
+        let t = self.unify_rec(other, rec_types, &mut HashMap::new())?;
+        match (self, other, &t) {
+            // nothing was unfolded
+            (ValueType::Rec(_), ValueType::Any | ValueType::Empty, _)
+            | (ValueType::Any | ValueType::Empty, ValueType::Rec(_), _) => Ok(t),
+            (ValueType::Rec(l1), ValueType::Rec(l2), _) if l1 == l2 => Ok(t),
+            // `unify_rec` folds its result where it can, but the outermost type is left unfolded
+            (_, _, ValueType::Rec(level)) => Ok(rec_types[*level].clone()),
+            _ => Ok(t),
+        }
     }
 
-    /// Low-level helper for [`Self::unify_with`]. `assumed` holds the pairs of types, at least
-    /// one of them a `Rec`, already being unified further up the call-stack. These are taken to
-    /// unify (coinductively), so that unifying two recursive types terminates.
+    /// Low-level helper for [`Self::unify_with`]. `memo` holds the pairs of types, at least one of
+    /// them a `Rec`, that have been met so far. Pairs already being unified further up the
+    /// call-stack (`None`) are taken to unify (coinductively), so that unifying two recursive
+    /// types terminates. Pairs that have already been unified (`Some`), as in an earlier field of
+    /// the same tuple, reuse that result.
     ///
     /// Pairs with only one `Rec` side are recorded too, not just pairs of `Rec` levels. Members of
     /// a recursive batch are expanded to different depths, so the walk can alternate between
@@ -345,13 +356,8 @@ impl ValueType {
         &self,
         other: &ValueType,
         rec_types: &[ValueType],
-        assumed: &mut HashSet<(ValueType, ValueType)>,
+        memo: &mut HashMap<(ValueType, ValueType), Option<ValueType>>,
     ) -> Result<ValueType, UnificationError<ValueType>> {
-        let unfold = |level: usize| {
-            rec_types
-                .get(level)
-                .ok_or_else(|| UnificationError::Unsatisfiable(self.clone(), other.clone()))
-        };
         match (self, other) {
             (ValueType::Empty, ValueType::Empty) => Ok(ValueType::Empty),
 
@@ -365,26 +371,34 @@ impl ValueType {
             (ValueType::NumericHole, rhs) if rhs.is_numeric() => Ok(rhs.clone()),
             (lhs, ValueType::NumericHole) if lhs.is_numeric() => Ok(lhs.clone()),
 
-            (ValueType::Rec(l1), ValueType::Rec(l2)) => {
-                if l1 == l2 || !assumed.insert((self.clone(), other.clone())) {
-                    Ok(ValueType::Rec(*l1))
-                } else {
-                    unfold(*l1)?.unify_rec(unfold(*l2)?, rec_types, assumed)
+            (ValueType::Rec(l1), ValueType::Rec(l2)) if l1 == l2 => Ok(ValueType::Rec(*l1)),
+            (ValueType::Rec(level), _) | (_, ValueType::Rec(level)) => {
+                let pair = (self.clone(), other.clone());
+                match memo.get(&pair) {
+                    Some(Some(t)) => return Ok(t.clone()),
+                    Some(None) => return Ok(ValueType::Rec(*level)),
+                    None => {}
                 }
-            }
-            (ValueType::Rec(level), rhs) => {
-                if !assumed.insert((self.clone(), rhs.clone())) {
-                    Ok(ValueType::Rec(*level))
-                } else {
-                    unfold(*level)?.unify_rec(rhs, rec_types, assumed)
-                }
-            }
-            (lhs, ValueType::Rec(level)) => {
-                if !assumed.insert((lhs.clone(), other.clone())) {
-                    Ok(ValueType::Rec(*level))
-                } else {
-                    lhs.unify_rec(unfold(*level)?, rec_types, assumed)
-                }
+                memo.insert(pair.clone(), None);
+
+                let unfold = |t| match t {
+                    &ValueType::Rec(level) => rec_types.get(level).ok_or_else(|| {
+                        UnificationError::Unsatisfiable(self.clone(), other.clone())
+                    }),
+                    _ => Ok(t),
+                };
+                let (lhs, rhs) = (unfold(self)?, unfold(other)?);
+                let t = lhs.unify_rec(rhs, rec_types, memo)?;
+
+                // If one side is a `Rec` that the other adds nothing to, the result is that `Rec`:
+                // expanding it everywhere it occurs can be exponential in the depth of the type.
+                let t = match (self, other) {
+                    (ValueType::Rec(_), _) if t == *lhs => self.clone(),
+                    (_, ValueType::Rec(_)) if t == *rhs => other.clone(),
+                    _ => t,
+                };
+                memo.insert(pair, Some(t.clone()));
+                Ok(t)
             }
 
             (ValueType::ViewObj, ValueType::ViewObj) => Ok(ValueType::ViewObj),
@@ -409,7 +423,7 @@ impl ValueType {
                 }
                 let mut ts = Vec::new();
                 for (t1, t2) in Iterator::zip(ts1.iter(), ts2.iter()) {
-                    ts.push(t1.unify_rec(t2, rec_types, assumed)?);
+                    ts.push(t1.unify_rec(t2, rec_types, memo)?);
                 }
                 Ok(ValueType::Tuple(ts))
             }
@@ -425,22 +439,20 @@ impl ValueType {
                         // field label mismatch
                         return Err(UnificationError::Unsatisfiable(self.clone(), other.clone()));
                     }
-                    fs.push((l1.clone(), t1.unify_rec(t2, rec_types, assumed)?));
+                    fs.push((l1.clone(), t1.unify_rec(t2, rec_types, memo)?));
                 }
                 Ok(ValueType::Record(fs))
             }
             (ValueType::Union(bs1), ValueType::Union(bs2)) => {
                 let mut bs: BTreeMap<Label, ValueType> = BTreeMap::new();
 
-                let keys1 = bs1.keys().collect::<HashSet<_>>();
-                let keys2 = bs2.keys().collect::<HashSet<_>>();
+                // NOTE - ordered, as the result can depend on which position meets a pair first
+                let keys = bs1.keys().chain(bs2.keys()).collect::<BTreeSet<_>>();
 
-                let keys_common = HashSet::union(&keys1, &keys2).cloned();
-
-                for key in keys_common.into_iter() {
+                for key in keys {
                     match (bs1.get(key), bs2.get(key)) {
                         (Some(t1), Some(t2)) => {
-                            let t = t1.unify_rec(t2, rec_types, assumed)?;
+                            let t = t1.unify_rec(t2, rec_types, memo)?;
                             bs.insert(key.clone(), t);
                         }
                         (Some(t), None) | (None, Some(t)) => {
@@ -452,14 +464,14 @@ impl ValueType {
 
                 Ok(ValueType::Union(bs))
             }
-            (ValueType::Seq(t1), ValueType::Seq(t2)) => Ok(ValueType::Seq(Box::new(
-                t1.unify_rec(t2, rec_types, assumed)?,
-            ))),
+            (ValueType::Seq(t1), ValueType::Seq(t2)) => {
+                Ok(ValueType::Seq(Box::new(t1.unify_rec(t2, rec_types, memo)?)))
+            }
             (ValueType::Option(t1), ValueType::Option(t2)) => Ok(ValueType::Option(Box::new(
-                t1.unify_rec(t2, rec_types, assumed)?,
+                t1.unify_rec(t2, rec_types, memo)?,
             ))),
             (ValueType::PhantomData(t1), ValueType::PhantomData(t2)) => Ok(ValueType::PhantomData(
-                Box::new(t1.unify_rec(t2, rec_types, assumed)?),
+                Box::new(t1.unify_rec(t2, rec_types, memo)?),
             )),
             (t1, t2) => Err(UnificationError::Unsatisfiable(t1.clone(), t2.clone())),
         }
@@ -673,5 +685,46 @@ mod tests {
         ]);
         let rec_types = [value, seq(other.clone())];
         assert!(ValueType::Rec(0).unify_with(&other, &rec_types).is_err());
+    }
+
+    /// The same pair of types unifies to the same type at each position, whichever side of it is
+    /// a `Rec`, with the variants of both sides.
+    #[test]
+    fn unify_rec_siblings_agree() {
+        let pair = |t: &ValueType| ValueType::Tuple(vec![t.clone(), t.clone()]);
+        let (a, b) = (
+            union([("A", ValueType::UNIT)]),
+            union([("B", ValueType::UNIT)]),
+        );
+        let both = union([("A", ValueType::UNIT), ("B", ValueType::UNIT)]);
+        let rec_types = [a, b.clone()];
+        let cases = [
+            (ValueType::Rec(0), b.clone()),
+            (b, ValueType::Rec(0)),
+            (ValueType::Rec(0), ValueType::Rec(1)),
+        ];
+        for (lhs, rhs) in cases {
+            let t = pair(&lhs).unify_with(&pair(&rhs), &rec_types).unwrap();
+            assert_eq!(t, pair(&both), "{lhs:?} with {rhs:?}");
+        }
+    }
+
+    /// Where every position holds a `Rec` whose type the other side adds nothing to, unification
+    /// doesn't expand that type at each of them, which would be exponential in the depth.
+    #[test]
+    fn unify_rec_siblings_stay_folded() {
+        const DEPTH: usize = 64;
+        // `rec_types[i]` refers to `rec_types[i + 1]` twice
+        let node = |t: ValueType| union([("node", ValueType::Tuple(vec![t.clone(), t]))]);
+        let mut rec_types: Vec<ValueType> = (1..DEPTH).map(|i| node(ValueType::Rec(i))).collect();
+        rec_types.push(union([("leaf", ValueType::UNIT)]));
+        // the same types again, `DEPTH` levels up
+        rec_types.extend((1..DEPTH).map(|i| node(ValueType::Rec(DEPTH + i))));
+        rec_types.push(union([("leaf", ValueType::UNIT)]));
+
+        let t = ValueType::Rec(0)
+            .unify_with(&ValueType::Rec(DEPTH), &rec_types)
+            .unwrap();
+        assert_eq!(t, rec_types[0]);
     }
 }
