@@ -303,16 +303,6 @@ impl ValueType {
         }
     }
 
-    /// Returns a borrowed slice of the component types of a `ValueType::Tuple`.
-    ///
-    /// Returns `Err` if `self` is not a tuple type.`
-    pub(crate) fn try_as_tuple_type(&self) -> AResult<&[ValueType]> {
-        match self {
-            ValueType::Tuple(ts) => Ok(ts.as_slice()),
-            t => Err(anyhow!("type is not a tuple: {t:?}")),
-        }
-    }
-
     /// Performs standalone unification between `self` and `other`.
     ///
     /// A [`ValueType::Rec`] unifies only with an identical `Rec`; use [`Self::unify_with`] to

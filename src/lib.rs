@@ -297,6 +297,22 @@ fn is_key_type_or_any(t: &ValueType) -> bool {
     }
 }
 
+/// Whether `t` is a tuple of `n` bytes, where `Any` (a not-yet-known type) and `Empty` (never
+/// produced) pass, here and as the type of each byte.
+fn byte_tuple_or_any(t: &ValueType, n: usize) -> bool {
+    let byte_or_any = |t: &ValueType| {
+        matches!(
+            t,
+            ValueType::Base(BaseType::U8) | ValueType::Any | ValueType::Empty
+        )
+    };
+    match t {
+        ValueType::Tuple(ts) => ts.len() == n && ts.iter().all(byte_or_any),
+        ValueType::Any | ValueType::Empty => true,
+        _ => false,
+    }
+}
+
 /// The element type of a sequence type `t`: `Any` or `Empty` if `t` is itself, or `None` if `t`
 /// is not a sequence.
 fn seq_elem_or_any(t: ValueType) -> Option<ValueType> {
@@ -462,92 +478,30 @@ impl Expr {
                 t if unsigned_or_any(&t) => Ok(ValueType::Base(BaseType::Char)),
                 x => Err(anyhow!("unsound type cast AsChar(_ : {x:?})")),
             },
-            Expr::U16Be(bytes) => {
-                let _t = bytes.infer_type(scope)?;
-                if matches!(_t, ValueType::Any | ValueType::Empty) {
-                    return Ok(ValueType::U16);
-                }
-                match _t.try_as_tuple_type() {
-                    Ok([ValueType::U8, ValueType::U8]) => Ok(ValueType::U16),
-                    _ => Err(anyhow!("unsound byte-level type cast U16Be(_ : {_t:?})")),
-                }
-            }
-            Expr::U16Le(bytes) => {
-                let _t = bytes.infer_type(scope)?;
-                if matches!(_t, ValueType::Any | ValueType::Empty) {
-                    return Ok(ValueType::U16);
-                }
-                match _t.try_as_tuple_type() {
-                    Ok([ValueType::U8, ValueType::U8]) => Ok(ValueType::U16),
-                    _ => Err(anyhow!("unsound byte-level type cast U16Le(_ : {_t:?})")),
-                }
-            }
-            Expr::U32Be(bytes) => {
-                let _t = bytes.infer_type(scope)?;
-                if matches!(_t, ValueType::Any | ValueType::Empty) {
-                    return Ok(ValueType::U32);
-                }
-                match _t.try_as_tuple_type() {
-                    Ok([ValueType::U8, ValueType::U8, ValueType::U8, ValueType::U8]) => {
-                        Ok(ValueType::U32)
-                    }
-                    _ => Err(anyhow!("unsound byte-level type cast U32Be(_ : {_t:?})")),
-                }
-            }
-            Expr::U32Le(bytes) => {
-                let _t = bytes.infer_type(scope)?;
-                if matches!(_t, ValueType::Any | ValueType::Empty) {
-                    return Ok(ValueType::U32);
-                }
-                match _t.try_as_tuple_type() {
-                    Ok([ValueType::U8, ValueType::U8, ValueType::U8, ValueType::U8]) => {
-                        Ok(ValueType::U32)
-                    }
-                    _ => Err(anyhow!("unsound byte-level type cast U32Le(_ : {_t:?})")),
-                }
-            }
-            Expr::U64Be(bytes) => {
-                let _t = bytes.infer_type(scope)?;
-                if matches!(_t, ValueType::Any | ValueType::Empty) {
-                    return Ok(ValueType::U64);
-                }
-                match _t.try_as_tuple_type() {
-                    Ok(
-                        [
-                            ValueType::U8,
-                            ValueType::U8,
-                            ValueType::U8,
-                            ValueType::U8,
-                            ValueType::U8,
-                            ValueType::U8,
-                            ValueType::U8,
-                            ValueType::U8,
-                        ],
-                    ) => Ok(ValueType::U64),
-                    _ => Err(anyhow!("unsound byte-level type cast U64Be(_ : {_t:?})")),
-                }
-            }
-            Expr::U64Le(bytes) => {
-                let _t = bytes.infer_type(scope)?;
-                if matches!(_t, ValueType::Any | ValueType::Empty) {
-                    return Ok(ValueType::U64);
-                }
-                match _t.try_as_tuple_type() {
-                    Ok(
-                        [
-                            ValueType::U8,
-                            ValueType::U8,
-                            ValueType::U8,
-                            ValueType::U8,
-                            ValueType::U8,
-                            ValueType::U8,
-                            ValueType::U8,
-                            ValueType::U8,
-                        ],
-                    ) => Ok(ValueType::U64),
-                    _ => Err(anyhow!("unsound byte-level type cast U64Le(_ : {_t:?})")),
-                }
-            }
+            Expr::U16Be(bytes) => match bytes.infer_type(scope)? {
+                t if byte_tuple_or_any(&t, 2) => Ok(ValueType::U16),
+                t => Err(anyhow!("unsound byte-level type cast U16Be(_ : {t:?})")),
+            },
+            Expr::U16Le(bytes) => match bytes.infer_type(scope)? {
+                t if byte_tuple_or_any(&t, 2) => Ok(ValueType::U16),
+                t => Err(anyhow!("unsound byte-level type cast U16Le(_ : {t:?})")),
+            },
+            Expr::U32Be(bytes) => match bytes.infer_type(scope)? {
+                t if byte_tuple_or_any(&t, 4) => Ok(ValueType::U32),
+                t => Err(anyhow!("unsound byte-level type cast U32Be(_ : {t:?})")),
+            },
+            Expr::U32Le(bytes) => match bytes.infer_type(scope)? {
+                t if byte_tuple_or_any(&t, 4) => Ok(ValueType::U32),
+                t => Err(anyhow!("unsound byte-level type cast U32Le(_ : {t:?})")),
+            },
+            Expr::U64Be(bytes) => match bytes.infer_type(scope)? {
+                t if byte_tuple_or_any(&t, 8) => Ok(ValueType::U64),
+                t => Err(anyhow!("unsound byte-level type cast U64Be(_ : {t:?})")),
+            },
+            Expr::U64Le(bytes) => match bytes.infer_type(scope)? {
+                t if byte_tuple_or_any(&t, 8) => Ok(ValueType::U64),
+                t => Err(anyhow!("unsound byte-level type cast U64Le(_ : {t:?})")),
+            },
             // NOTE - typed like `Format::Pos`: the interpreter yields an Auto Numeric, which takes the type of
             // whatever native operand it meets
             Expr::SeqLength(seq) => match seq.infer_type(scope)? {
@@ -5527,6 +5481,87 @@ mod test {
         let prog = super::decoder::Compiler::compile_program(&module, &f.call()).unwrap();
         assert!(prog.run(ReadCtxt::new(b"NLab")).is_ok());
         assert!(prog.run(ReadCtxt::new(b"NNLab")).is_err());
+    }
+
+    /// A byte-level cast of bytes that come from a later member of the same batch, which are typed
+    /// `Any` in registration's first pass, is accepted if those are bytes, and as many as the cast
+    /// takes.
+    #[test]
+    fn byte_cast_of_later_batch_member() {
+        use crate::helper::{chain, compute, u16be, var};
+
+        type Cast = fn(Box<Expr>) -> Expr;
+        // Defines a batch whose first member casts `n` values, all but one of them from the
+        // second member, `elem`
+        let define = |cast: Cast, n: usize, elem: fn() -> Format| {
+            let mut module = FormatModule::new();
+            let [top, _] = module.define_batch_with(
+                ["test.cast", "test.elem"],
+                [
+                    Box::new(move |&[_, elem]: &[FormatRef; 2]| {
+                        let names: Vec<Label> = (0..n).map(|i| format!("b{i}").into()).collect();
+                        let args = names.iter().map(|b| var(b.clone())).collect();
+                        let init = compute(cast(Box::new(Expr::Tuple(args))));
+                        names.into_iter().enumerate().rfold(init, |f, (i, b)| {
+                            let byte = if i == 0 {
+                                Format::ANY_BYTE
+                            } else {
+                                elem.call()
+                            };
+                            chain(byte, b, f)
+                        })
+                    }),
+                    Box::new(move |_: &[FormatRef; 2]| elem()),
+                ],
+            );
+            (module, top)
+        };
+        let rejects = |cast, n, elem| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| define(cast, n, elem)))
+                .is_err()
+        };
+
+        let input = [1, 2, 3, 4, 5, 6, 7, 8];
+        let cases: [(Cast, usize, ValueType, decoder::Value); 6] = [
+            (Expr::U16Be, 2, ValueType::U16, decoder::Value::U16(0x0102)),
+            (Expr::U16Le, 2, ValueType::U16, decoder::Value::U16(0x0201)),
+            (
+                Expr::U32Be,
+                4,
+                ValueType::U32,
+                decoder::Value::U32(0x0102_0304),
+            ),
+            (
+                Expr::U32Le,
+                4,
+                ValueType::U32,
+                decoder::Value::U32(0x0403_0201),
+            ),
+            (
+                Expr::U64Be,
+                8,
+                ValueType::U64,
+                decoder::Value::U64(0x0102_0304_0506_0708),
+            ),
+            (
+                Expr::U64Le,
+                8,
+                ValueType::U64,
+                decoder::Value::U64(0x0807_0605_0403_0201),
+            ),
+        ];
+        for (cast, n, cast_type, value) in cases {
+            let (module, top) = define(cast, n, || Format::ANY_BYTE);
+            assert_eq!(module.get_format_type(top.get_level()), &cast_type);
+            let prog = super::decoder::Compiler::compile_program(&module, &top.call()).unwrap();
+            assert_eq!(prog.run(ReadCtxt::new(&input)).unwrap().0, value);
+
+            assert!(rejects(cast, n, u16be), "{cast_type:?} of non-bytes");
+            assert!(
+                rejects(cast, n + 1, || Format::ANY_BYTE),
+                "{cast_type:?} of too many"
+            );
+        }
     }
 
     /// A recursive-batch member can pattern-match the result of its own call, whose type is
