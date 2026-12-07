@@ -115,6 +115,7 @@ pub(super) fn count_to(p: Format) -> Format {
 }
 
 /// Parse `f` and ensure that there is no trailing content
+#[cfg(test)]
 pub(super) fn only(f: Format) -> Format {
     chain(f, "val", monad_seq(Format::EndOfInput, compute(var("val"))))
 }
