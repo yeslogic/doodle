@@ -1458,7 +1458,7 @@ impl Decoder {
             .and_then(|v| v.try_as_usize())
             .trace_eval(|| ("RepeatCount(expr)", format!("{expr:?}")))?;
         Ok(WithErr::fold(
-            (Vec::with_capacity(count), input),
+            (Vec::with_capacity(initial_capacity(count)), input),
             0..count,
             |(mut v, input), _| {
                 Ok(
@@ -1992,7 +1992,7 @@ impl Decoder {
         let view_window = Self::eval_view_expr(scope, v_expr)?;
 
         // accumulate `len` bytes into a Vec<Value>
-        let mut accum = Vec::with_capacity(len);
+        let mut accum = Vec::with_capacity(initial_capacity(len));
         let mut buf = view_window;
         for _ in 0..len {
             let Some((byte, new_buf)) = buf.read_byte() else {
@@ -2027,7 +2027,7 @@ impl Decoder {
         let view_window = Self::eval_view_expr(scope, v_expr)?;
 
         let folded = WithErr::fold(
-            (Vec::with_capacity(len), view_window),
+            (Vec::with_capacity(initial_capacity(len)), view_window),
             0..len,
             |(mut accum, buf), ix| {
                 Ok(try_with!(read_array_elem(program, buf, kind) => ("ReadArray", format!("index: {ix}"), format!("kind: {kind:?}"), format!("view: {v_expr:?}"))).map(|(val, new_buf)| {
@@ -2178,6 +2178,14 @@ fn read_spine_elem<'a>(
         SpineDecoder::Raw(kind) => Ok(WithErr::new(read_base(buf, *kind)?)),
         SpineDecoder::Indirect { dec } => dec.parse(program, &Scope::Empty, buf),
     }
+}
+
+/// The capacity to allocate up front for `count` values that are yet to be decoded.
+///
+/// `count` may come from the input, so it isn't trusted: past a limit, memory is only allocated
+/// as values are decoded.
+pub(crate) fn initial_capacity(count: usize) -> usize {
+    count.min(4096)
 }
 
 /// Reads one element of a `FixedFormat`-kinded `ReadArray`: sequentially reads each field of
@@ -3593,5 +3601,29 @@ mod tests {
         );
         let outer = from_here(read_array(Expr::U8(1), variable));
         let _ = Compiler::new(&module).compile_format(&outer, Rc::new(Next::Empty));
+    }
+
+    /// A count far larger than the input is an error, rather than memory allocated for as many
+    /// values up front.
+    #[test]
+    fn huge_counts_are_errors() {
+        use crate::helper::{
+            capture_bytes, from_here, let_view, read_array, repeat_count, u8, vvar, with_view,
+        };
+
+        for count in [1 << 32, u64::MAX] {
+            let count = || Expr::U64(count);
+            for format in [
+                repeat_count(count(), u8()),
+                let_view("v", with_view(vvar("v"), capture_bytes(count()))),
+                from_here(read_array(count(), crate::BaseKind::U16BE)),
+            ] {
+                let module = FormatModule::new();
+                let program = Compiler::compile_program(&module, &format).unwrap();
+                let input = || crate::read::ReadCtxt::new(b"abcd");
+                assert!(program.run(input()).is_err(), "{format:?}");
+                assert!(program.run_with_loc(input()).is_err(), "{format:?}");
+            }
+        }
     }
 }

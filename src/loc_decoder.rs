@@ -6,6 +6,7 @@ use serde::Serialize;
 use crate::byte_set::ByteSet;
 use crate::decoder::View;
 use crate::decoder::break_if_done;
+use crate::decoder::initial_capacity;
 use crate::decoder::{
     Compiler, Decoder, Program, ReadArrayKind, RecursionGuard, SeqKind, SpineDecoder, Value,
     ValueSeq, recursion_depth, value::Coerced,
@@ -1236,7 +1237,7 @@ impl Decoder {
             .and_then(|v| v.try_as_usize())
             .trace_eval(|| ("RepeatCount(expr)", format!("{expr:?}")))?;
         Ok(WithErr::fold(
-            (Vec::with_capacity(count), input),
+            (Vec::with_capacity(initial_capacity(count)), input),
             0..count,
             |(mut v, input), _| {
                 Ok(
@@ -1816,7 +1817,7 @@ impl Decoder {
 
         let view_window = Self::eval_view_expr_with_loc(scope, v_expr)?;
         // accumulate `len` bytes into a Vec<ParsedValue>
-        let mut accum = Vec::with_capacity(len);
+        let mut accum = Vec::with_capacity(initial_capacity(len));
         let mut buf = view_window;
         buf.mark_kind(BufferKind::View);
         for i in 0..len {
@@ -1861,7 +1862,7 @@ impl Decoder {
         let view_window = Self::eval_view_expr_with_loc(scope, v_expr)?;
 
         let folded = WithErr::fold(
-            (Vec::with_capacity(len), view_window),
+            (Vec::with_capacity(initial_capacity(len)), view_window),
             0..len,
             |(mut accum, buf), ix| {
                 Ok(try_with!(read_array_elem(program, buf, kind) => ("ReadArray", format!("index: {ix}"), format!("kind: {kind:?}"), format!("view: {v_expr:?}"))).map(|(val, new_buf)| {
