@@ -4284,7 +4284,8 @@ impl TypeChecker {
     /// assign it, given the levels in `cx`.
     ///
     /// Mirrors that inference's conventions rather than [`Self::reify`]'s:
-    /// - an unconstrained variable is `Any`;
+    /// - an unconstrained variable is `Any`, as is one that is only known to have some tuple or
+    ///   record projection;
     /// - a numeric variable whose candidate set is not a singleton is `NumericHole`, even where
     ///   the set has a default (highest-priority) solution;
     /// - a union keeps every branch, including any judged uninhabitable;
@@ -4337,10 +4338,10 @@ impl TypeChecker {
                 &Constraint::Proj(ProjShape::OptOf(param)) => {
                     ValueType::Option(Box::new(self.legacy_valuetype_var(param, cx, expanding)))
                 }
+                // Projected from, but with no type of its own, such as the value of a `Format::Fail`
+                // (whose `Empty` is dropped by `unify_var_proj_index` and `unify_var_proj_field`)
                 Constraint::Proj(ProjShape::TupleWith(..) | ProjShape::RecordWith(..)) => {
-                    unreachable!(
-                        "unsolved implicit Tuple or Record leftover from un-unified projection: {c:?}"
-                    )
+                    ValueType::Any
                 }
             },
         };
@@ -5869,5 +5870,42 @@ mod tests {
         );
         TypeChecker::infer_module(&module, &chars.call_args(vec![Expr::U64(2)]))
             .expect("a Fail branch is bottom");
+    }
+
+    /// A member of a recursive batch can keep the value of `Format::Fail` in its result and also
+    /// project from it, which leaves that value's type as a projection of nothing in particular.
+    #[test]
+    fn batch_member_projects_from_fail_value() {
+        use crate::helper::{is_byte, record, record_proj, tuple_proj, var};
+
+        for (what, proj) in [
+            ("tuple", tuple_proj(var("v"), 0)),
+            ("record", record_proj(var("v"), "field")),
+        ] {
+            let mut module = FormatModule::new();
+            let dead = record([("v", Format::Fail), ("x", compute(proj))]);
+            let body = Format::Union(vec![
+                Format::Variant("leaf".into(), Box::new(is_byte(b'L'))),
+                Format::Variant(
+                    "node".into(),
+                    Box::new(Format::Tuple(vec![is_byte(b'N'), Format::RecVar(0)])),
+                ),
+                Format::Variant(
+                    "dead".into(),
+                    Box::new(Format::Tuple(vec![is_byte(b'D'), dead])),
+                ),
+            ]);
+            let refs = module.define_batch_recvar(vec![("test.rec", body)]);
+            let ValueType::Union(branches) = module.get_format_type(refs[0].get_level()) else {
+                panic!("{what}: not a union");
+            };
+            assert_eq!(branches["leaf"], ValueType::U8, "{what}");
+
+            let program =
+                crate::decoder::Compiler::compile_program(&module, &refs[0].call()).unwrap();
+            let decodes = |input: &[u8]| program.run(crate::read::ReadCtxt::new(input)).is_ok();
+            assert!(decodes(b"NNL"), "{what}");
+            assert!(!decodes(b"ND"), "{what}");
+        }
     }
 }
