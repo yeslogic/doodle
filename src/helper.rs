@@ -448,6 +448,33 @@ pub fn match_variant<Name: IntoLabel>(
     )
 }
 
+/// Transfers a hint from the inner format to the wrapped format.
+///
+/// Takes a closure `wrapper` that embeds the format it is given into a composite format,
+/// taking a closure that represents the 'apply a hint' operation to pick the correct node
+/// to wrap in a hint to yield the correct tree overall (and avoid double-hinted nodes).
+///
+/// Only text hints are transferred. The others describe the inner format itself: its structure
+/// ([`StyleHint::Record`]), or the number of bytes it reads ([`StyleHint::Common`]).
+pub fn transfer_hint(
+    inner: Format,
+    wrapper: impl FnOnce(Format, Box<dyn FnOnce(Format) -> Format>) -> Format,
+) -> Format {
+    if let Some(hint) = inner.get_hint()
+        && matches!(
+            hint,
+            StyleHint::AsciiChar | StyleHint::AsciiStr | StyleHint::UTF8Str
+        )
+    {
+        let Ok((hint, fmt)) = inner.extract_hint() else {
+            unreachable!()
+        };
+        wrapper(fmt, Box::new(move |f: Format| f.with_hint(hint)))
+    } else {
+        wrapper(inner, Box::new(|f| f))
+    }
+}
+
 /// Helper-function for [`Format::Union`].
 ///
 /// Accepts any iterable container of `Format`s.
@@ -637,8 +664,17 @@ pub fn record_ext<Name: IntoLabel>(
         .filter(|(l, _)| l.as_ref().is_some_and(|(_, is_persist)| *is_persist))
         .count();
     if n_persist == 1 && specialize_singletons {
-        let accum = None;
-        Format::__chain_record_mono(accum, &mut rev_fields)
+        // The kept field's value is returned through a `Format::Compute`, which hides its format,
+        // so any hint on that field is moved to the record as a whole.
+        let field = rev_fields
+            .iter()
+            .position(|(l, _)| l.as_ref().is_some_and(|(_, is_persist)| *is_persist))
+            .expect("singleton record has no persisted field");
+        let format = std::mem::replace(&mut rev_fields[field].1, Format::EMPTY);
+        transfer_hint(format, |format, with_hint| {
+            rev_fields[field].1 = format;
+            with_hint(Format::__chain_record_mono(None, &mut rev_fields))
+        })
     } else {
         let accum = Vec::with_capacity(rev_fields.len());
         Format::Hint(
@@ -1352,7 +1388,17 @@ pub fn align_to_size<T>() -> Format {
 /// seeks to the nearest offset that is byte-aligned to a width of `align`, then yielding the
 /// original result of `f`.
 pub fn then_align(f: Format, align: usize) -> Format {
-    chain(f, "x", align_then(align, compute(var("x"))))
+    followed_by(f, Format::align(align))
+}
+
+/// Parses `f` and then `after`, yielding the value of `f`.
+///
+/// If `f` is hinted as text, so is the result (see [`transfer_hint`]). A hint inside the definition
+/// of a [`FormatRef`] can't be seen from a call to it, so must be repeated on the call.
+///
+/// `f`'s value is not in scope in `after`, except under an internal name.
+pub fn followed_by(f: Format, after: Format) -> Format {
+    record_ext([(Some(("__followed", true)), f), (None, after)], true)
 }
 
 /// Helper method for [`Format::LetFormat`]
@@ -2448,6 +2494,52 @@ mod tests {
             (Label::Borrowed("b"), crate::decoder::Value::U8(4)),
         ]);
         assert_eq!(decode_record_helper(&f, &[1, 2, 3, 4]), expected);
+    }
+
+    /// A text hint on the one field kept by a `specialize_singletons` record, or on the first
+    /// format of `followed_by`, moves to the format as a whole.
+    #[test]
+    fn singleton_records_keep_text_hints() {
+        for style in [
+            StyleHint::AsciiStr,
+            StyleHint::AsciiChar,
+            StyleHint::UTF8Str,
+        ] {
+            let text = || u8_raw().with_hint(style.clone());
+            let record = record_ext([(None, is_byte(b'(')), (Some(("x", true)), text())], true);
+            assert_eq!(record.get_hint(), Some(&style));
+            let followed = followed_by(text(), is_byte(0));
+            assert_eq!(followed.get_hint(), Some(&style));
+        }
+        assert_eq!(followed_by(u8_raw(), is_byte(0)).get_hint(), None);
+        let rec = || record_auto([("a", u8_raw())]);
+        assert_eq!(followed_by(rec(), is_byte(0)).get_hint(), None);
+    }
+
+    /// `transfer_hint` applies its wrapper whether or not there is a hint to move.
+    #[test]
+    fn transfer_hint_always_wraps() {
+        let wrap = |f| transfer_hint(f, |f, h| h(Format::SkipTo(Box::new(f))));
+        assert!(matches!(wrap(u8_raw()), Format::SkipTo(_)));
+        let hinted = wrap(u8_raw().with_hint(StyleHint::AsciiChar));
+        let Format::Hint(StyleHint::AsciiChar, inner) = hinted else {
+            panic!("hint was not moved: {hinted:?}");
+        };
+        assert!(matches!(*inner, Format::SkipTo(f) if f.get_hint().is_none()));
+    }
+
+    /// An integer-read's hint says how many bytes its format reads, which `FixedFormat` arrays
+    /// rely on, so it must not move to a format that reads more than that.
+    #[test]
+    fn integer_hints_are_not_transferred() {
+        let mut module = FormatModule::new();
+        let f = module.define_format("test.padded", followed_by(u16be(), is_byte(0)));
+        let shape = crate::fixed::analyze_fixed_shape(&module, f);
+        assert!(shape.is_err(), "reads 3 bytes, but taken for {shape:?}");
+    }
+
+    fn u8_raw() -> Format {
+        Format::ANY_BYTE
     }
 
     /// With `specialize_singletons`, a record with exactly one persisted field yields that field's value.

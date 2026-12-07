@@ -251,7 +251,10 @@ fn pdf_main(pm: &mut PdfModule<'_>) -> FormatRef {
         record_auto([
             (
                 "version",
-                mk_ascii_string(skip_to(monad_seq(is_bytes(b"%PDF-"), number.call()))),
+                skip_to(mk_ascii_string(monad_seq(
+                    is_bytes(b"%PDF-"),
+                    number.call(),
+                ))),
             ),
             ("__ws", repeat(any_ws.call())),
             ("chunks", repeat(pdf_chunk.call())),

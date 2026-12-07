@@ -90,12 +90,15 @@ pub(super) fn interpret(assocs: impl IntoIterator<Item = (Format, Expr)>) -> For
 ///
 /// If `f` can be parsed without skipping any bytes, equivalent to parsing `f`.
 ///
-/// Projects the value of `f` out of `Format::SkipTo`'s `(count, value)`.
+/// Projects the value of `f` out of `Format::SkipTo`'s `(count, value)`, along with `f`'s hint
+/// if it is hinted as text.
 pub(super) fn skip_to(f: Format) -> Format {
-    map(
-        Format::SkipTo(Box::new(f)),
-        lambda_tuple(["_count", "val"], var("val")),
-    )
+    transfer_hint(f, |f, with_hint| {
+        with_hint(map(
+            Format::SkipTo(Box::new(f)),
+            lambda_tuple(["_count", "val"], var("val")),
+        ))
+    })
 }
 
 /// Daedalus `CountTo P 0`: like [`skip_to`], but the returned value is the number of
@@ -117,7 +120,7 @@ pub(super) fn count_to(p: Format) -> Format {
 /// Parse `f` and ensure that there is no trailing content
 #[cfg(test)]
 pub(super) fn only(f: Format) -> Format {
-    chain(f, "val", monad_seq(Format::EndOfInput, compute(var("val"))))
+    followed_by(f, Format::EndOfInput)
 }
 
 /// Runs a parser and discards its value, returning `Format::EMPTY`
@@ -133,7 +136,7 @@ pub(super) fn match_str(bytes: &[u8]) -> Format {
 
 /// Parses `format` and silently consumes an EOL token (failing if not the EOL token is not found)
 pub(super) fn then_eol(format: Format, eol: FormatRef) -> Format {
-    chain(format, "ret", monad_seq(eol.call(), compute(var("ret"))))
+    followed_by(format, eol.call())
 }
 
 #[cfg(test)]

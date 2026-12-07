@@ -98,11 +98,7 @@ pub(super) fn any_ws(pm: &mut PdfModule<'_>) -> FormatRef {
 }
 
 pub(super) fn token(f: Format, any_ws: FormatRef) -> Format {
-    chain(
-        f,
-        "tok",
-        monad_seq(repeat(any_ws.call()), compute(var("tok"))),
-    )
+    followed_by(f, repeat(any_ws.call()))
 }
 
 pub(super) fn kw(b: &[u8], any_ws: FormatRef) -> Format {
@@ -110,9 +106,13 @@ pub(super) fn kw(b: &[u8], any_ws: FormatRef) -> Format {
 }
 
 pub(super) fn between(open: &[u8], close: &[u8], f: Format, any_ws: FormatRef) -> Format {
-    monad_seq(
-        kw(open, any_ws),
-        chain(f, "val", monad_seq(kw(close, any_ws), compute(var("val")))),
+    record_ext(
+        [
+            (None, kw(open, any_ws)),
+            (Some(("val", true)), f),
+            (None, kw(close, any_ws)),
+        ],
+        true,
     )
 }
 

@@ -28178,7 +28178,7 @@ PResult::Ok(png_gama { gamma })
 /// d#318
 fn Decoder_png_iccp(input: &mut Parser<'_>) -> Result<png_iccp, ParseError> {
 let profile_name = {
-let val = (Decoder329(input))?;
+let __followed = (Decoder329(input))?;
 {
 let b = input.read_byte()?;
 if b == 0 {
@@ -28187,7 +28187,7 @@ b
 return Err(ParseError::ExcludedBranch(2212229856396822503u64));
 }
 };
-val.clone()
+__followed.clone()
 };
 let compression_method = {
 let b = input.read_byte()?;
@@ -28278,7 +28278,7 @@ PResult::Ok(png_srgb { rendering_intent })
 /// d#321
 fn Decoder_png_itxt(input: &mut Parser<'_>) -> Result<png_itxt, ParseError> {
 let keyword = {
-let val = (Decoder329(input))?;
+let __followed = (Decoder329(input))?;
 {
 let b = input.read_byte()?;
 if b == 0 {
@@ -28287,7 +28287,7 @@ b
 return Err(ParseError::ExcludedBranch(15228292911834498078u64));
 }
 };
-val.clone()
+__followed.clone()
 };
 let compression_flag = {
 let b = input.read_byte()?;
@@ -28356,7 +28356,7 @@ return Err(ParseError::ExcludedBranch(5291563035461819971u64));
 chars.clone()
 };
 let translated_keyword = {
-let val = (Decoder330(input))?;
+let __followed = (Decoder330(input))?;
 {
 let b = input.read_byte()?;
 if b == 0 {
@@ -28365,7 +28365,7 @@ b
 return Err(ParseError::ExcludedBranch(14334546370445091615u64));
 }
 };
-val.clone()
+__followed.clone()
 };
 let text = match compression_flag == 1u8 {
 true => {
@@ -28442,7 +28442,7 @@ PResult::Ok(png_itxt { keyword, compression_flag, compression_method, language_t
 /// d#322
 fn Decoder_png_text(input: &mut Parser<'_>) -> Result<png_text, ParseError> {
 let keyword = {
-let val = (Decoder329(input))?;
+let __followed = (Decoder329(input))?;
 {
 let b = input.read_byte()?;
 if b == 0 {
@@ -28451,7 +28451,7 @@ b
 return Err(ParseError::ExcludedBranch(18123524617814052121u64));
 }
 };
-val.clone()
+__followed.clone()
 };
 let text = {
 let mut accum = Vec::new();
@@ -28480,7 +28480,7 @@ PResult::Ok(png_text { keyword, text })
 /// d#323
 fn Decoder_png_ztxt(input: &mut Parser<'_>) -> Result<png_ztxt, ParseError> {
 let keyword = {
-let val = (Decoder329(input))?;
+let __followed = (Decoder329(input))?;
 {
 let b = input.read_byte()?;
 if b == 0 {
@@ -28489,7 +28489,7 @@ b
 return Err(ParseError::ExcludedBranch(3966750415843992376u64));
 }
 };
-val.clone()
+__followed.clone()
 };
 let compression_method = {
 let b = input.read_byte()?;
@@ -28631,7 +28631,7 @@ PResult::Ok(png_phys { pixels_per_unit_x, pixels_per_unit_y, unit_specifier })
 /// d#327
 fn Decoder_png_splt(input: &mut Parser<'_>) -> Result<png_splt, ParseError> {
 let palette_name = {
-let val = (Decoder329(input))?;
+let __followed = (Decoder329(input))?;
 {
 let b = input.read_byte()?;
 if b == 0 {
@@ -28640,7 +28640,7 @@ b
 return Err(ParseError::ExcludedBranch(14732383712267459599u64));
 }
 };
-val.clone()
+__followed.clone()
 };
 let sample_depth = {
 let b = input.read_byte()?;
