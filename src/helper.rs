@@ -389,19 +389,19 @@ pub fn appends(exprs: impl IntoIterator<Item = Expr>) -> Expr {
 
 /// Takes `Format(-> T), Format(-> [T])` and returns their mapped concatenation.
 pub fn cons(f_x: Format, f_xs: Format) -> Format {
-    chain(
-        f_x,
-        "x",
-        map(f_xs, lambda("xs", append(singleton(var("x")), var("xs")))),
+    // Not a `chain`, which would bind its variable inside `f_xs`, shadowing any the caller has
+    map(
+        Format::Tuple(vec![f_x, f_xs]),
+        lambda_tuple(["x", "xs"], append(singleton(var("x")), var("xs"))),
     )
 }
 
 /// Takes `Format(-> [T]), Format(-> T)` and returns their mapped concatenation.
 pub fn snoc(f_xs: Format, f_x: Format) -> Format {
-    chain(
-        f_xs,
-        "xs",
-        map(f_x, lambda("x", append(var("xs"), singleton(var("x"))))),
+    // Not a `chain` (see `cons`)
+    map(
+        Format::Tuple(vec![f_xs, f_x]),
+        lambda_tuple(["xs", "x"], append(var("xs"), singleton(var("x")))),
     )
 }
 
@@ -2514,6 +2514,39 @@ mod tests {
         assert_eq!(followed_by(u8_raw(), is_byte(0)).get_hint(), None);
         let rec = || record_auto([("a", u8_raw())]);
         assert_eq!(followed_by(rec(), is_byte(0)).get_hint(), None);
+    }
+
+    /// Neither `cons` nor `snoc` shadows its caller's variables in the formats it is given.
+    #[test]
+    fn cons_and_snoc_are_hygienic() {
+        use crate::decoder::Value;
+
+        let names = ["x", "xs", "tuple_var"];
+        let seq = |bytes: &[u8]| {
+            Value::Seq(crate::decoder::SeqKind::Strict(
+                bytes.iter().copied().map(Value::U8).collect(),
+            ))
+        };
+        for name in names {
+            // one byte (2), bound as `name`, is the length of a later part
+            let run = || repeat_count(var(name), u8());
+            let same = || where_lambda(u8(), "b", expr_eq(var("b"), var(name)));
+            for (what, f, input, expected) in [
+                ("cons", cons(u8(), run()), &[2, 5, 6, 7][..], &[5, 6, 7][..]),
+                ("cons head", cons(same(), run()), &[2, 2, 6, 7], &[2, 6, 7]),
+                ("snoc", snoc(run(), same()), &[2, 5, 6, 2], &[5, 6, 2]),
+            ] {
+                let module = FormatModule::new();
+                let f = chain(u8(), name, f);
+                let program = crate::decoder::Compiler::compile_program(&module, &f).unwrap();
+                let (value, rest) = program
+                    .run(crate::read::ReadCtxt::new(input))
+                    .unwrap_or_else(|e| panic!("{what} under `{name}`: {e:?}"));
+                let value = value.coerce_mapped_value().into_inner().clone();
+                assert_eq!(value, seq(expected), "{what} under `{name}`");
+                assert_eq!(rest.remaining().len(), 0, "{what} under `{name}`");
+            }
+        }
     }
 
     /// `transfer_hint` applies its wrapper whether or not there is a hint to move.
