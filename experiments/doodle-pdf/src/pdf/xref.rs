@@ -7,7 +7,7 @@ use super::PdfModule;
 use super::combinators::{interpret, match_str, void};
 use super::decl::resolve_val;
 use super::filters::apply_filters;
-use super::lexical::{ASCII_CR, ASCII_LF, SIMPLE_WS, decimal_value, kw, read_nat, token};
+use super::lexical::{ASCII_CR, ASCII_LF, SIMPLE_WS, kw, read_nat, token};
 use super::value::{
     dict_get, dict_lookup, dict_name_is, nat_value, natural_u64, number_as_nat, numeric_to_u64,
 };
@@ -47,18 +47,13 @@ pub(super) fn cross_ref_section(pm: &mut PdfModule<'_>) -> FormatRef {
         ]),
     );
 
-    let decimal = || {
-        token(
-            map(natural.call(), lambda("ds", decimal_value(var("ds")))),
-            any_ws,
-        )
-    };
+    let decimal = || token(natural_u64(natural), any_ws);
     let subsection = module.define_format(
         "pdf.xref.subsection",
         record_auto([
             ("first_id", decimal()),
             ("count", decimal()),
-            ("entries", repeat_count(as_u32(var("count")), entry.call())),
+            ("entries", repeat_count(var("count"), entry.call())),
         ]),
     );
 
@@ -844,6 +839,39 @@ mod tests {
                 "decoding {:?}",
                 String::from_utf8_lossy(input)
             );
+        }
+    }
+
+    /// The numbers in a subsection's header can be any `u64`. A larger one is rejected as such,
+    /// and a count past `u32` isn't truncated.
+    #[test]
+    fn xref_subsection_header_bounds() {
+        let mut module = FormatModule::new();
+        let xref = PdfModule::new(&mut module).cross_ref_section();
+        let top = module.define_format("test.xref", only(xref.call()));
+        let prog = Compiler::compile_program(&module, &top.call()).expect("xref must compile");
+        let decode = |first: &str, count: &str| {
+            let input = format!("xref\n{first} {count}\n0000000017 00000 n\r\n");
+            match prog.run(ReadCtxt::new(input.as_bytes())) {
+                Ok(_) => Ok(()),
+                Err(e) => Err(format!("{e:?}")),
+            }
+        };
+        // 2^64 - 1 and 2^64
+        const MAX: &str = "18446744073709551615";
+        const TOO_LARGE: &str = "18446744073709551616";
+
+        assert_eq!(decode("0", "1"), Ok(()));
+        assert_eq!(decode(MAX, "1"), Ok(()));
+        for (first, count) in [(TOO_LARGE, "1"), ("0", TOO_LARGE)] {
+            let err = decode(first, count).unwrap_err();
+            assert!(err.contains("number too large"), "{first} {count}: {err}");
+        }
+        // 2^32 + 1 entries, and 2^64 - 1, where there is only one: neither fails as a number
+        // out of range, but for want of input
+        for count in ["4294967297", MAX] {
+            let err = decode("0", count).unwrap_err();
+            assert!(err.contains("Overbyte"), "{count}: {err}");
         }
     }
 
