@@ -10,9 +10,9 @@ mod test_support;
 mod value;
 mod xref;
 
-use doodle::{Expr, FormatModule, FormatRef, Label, ValueType, helper::*};
+use doodle::{Expr, Format, FormatModule, FormatRef, Label, ValueType, helper::*};
 
-use combinators::{match_str, only, skip_to, then_eol};
+use combinators::{match_str, skip_to, then_eol};
 use lexical::{kw, token};
 
 /// Defines all of the module's formats (so that the whole of it is type-checked and dumped),
@@ -248,14 +248,15 @@ fn pdf_main(pm: &mut PdfModule<'_>) -> FormatRef {
     );
     module.define_format(
         "pdf.main",
-        only(record_auto([
+        record_auto([
             (
                 "version",
-                skip_to(monad_seq(is_bytes(b"%PDF-"), number.call())),
+                mk_ascii_string(skip_to(monad_seq(is_bytes(b"%PDF-"), number.call()))),
             ),
             ("__ws", repeat(any_ws.call())),
             ("chunks", repeat(pdf_chunk.call())),
             // adding `Many AnyWS` here breaks matchtree because pdf_chunk can end in whitespace
-        ])),
+            ("__eoi", Format::EndOfInput),
+        ]),
     )
 }
