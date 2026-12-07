@@ -108,15 +108,18 @@ fn xref_entry_for(sections: Expr, obj: Expr) -> Expr {
         left_fold(
             lambda_tuple(
                 ["found", "sub"],
+                // Nested, and not `obj < first + count`, so that neither the difference nor the
+                // sum can overflow: `first` can be any `u64`.
                 expr_if_else(
-                    and(
-                        expr_gte(obj.clone(), first()),
-                        expr_lt(obj.clone(), add(first(), count())),
+                    expr_gte(obj.clone(), first()),
+                    expr_if_else(
+                        expr_lt(sub(obj.clone(), first()), count()),
+                        expr_some(kind(index_unchecked(
+                            record_proj(var("sub"), "entries"),
+                            sub(obj.clone(), first()),
+                        ))),
+                        var("found"),
                     ),
-                    expr_some(kind(index_unchecked(
-                        record_proj(var("sub"), "entries"),
-                        sub(obj.clone(), first()),
-                    ))),
                     var("found"),
                 ),
             ),
@@ -674,7 +677,10 @@ pub(super) fn resolve(pm: &mut PdfModule<'_>) -> [FormatRef; 2] {
 mod tests {
     use super::*;
 
-    use doodle::{decoder::Compiler, read::ReadCtxt};
+    use doodle::{
+        decoder::{Compiler, Value},
+        read::ReadCtxt,
+    };
 
     use doodle::FormatModule;
 
@@ -792,6 +798,110 @@ mod tests {
                 (Pattern::Wildcard, Format::Fail),
             ],
         )
+    }
+
+    /// A subsection that starts near the top of `u64` doesn't break the lookup of objects in
+    /// other subsections, in either kind of cross-reference section.
+    #[test]
+    fn xref_entry_for_huge_first_id() {
+        let record = |fields: Vec<(&'static str, Expr)>| {
+            Expr::Record(
+                fields
+                    .into_iter()
+                    .map(|(l, e)| (Label::Borrowed(l), e))
+                    .collect(),
+            )
+        };
+        let subsection = |first: u64, entries: Vec<Expr>| {
+            record(vec![
+                ("first_id", Expr::U64(first)),
+                ("count", Expr::U64(entries.len() as u64)),
+                ("entries", Expr::Seq(entries)),
+            ])
+        };
+        let old_entry = |offset| {
+            record(vec![
+                ("in_use", Expr::Bool(true)),
+                ("offset", Expr::U64(offset)),
+                ("gen", Expr::U64(0)),
+            ])
+        };
+        let new_entry = |offset| {
+            variant(
+                "in_use",
+                record(vec![("offset", Expr::U64(offset)), ("gen", Expr::U64(0))]),
+            )
+        };
+        let other_entries = || {
+            vec![
+                variant("free", Expr::UNIT),
+                variant(
+                    "compressed",
+                    record(vec![
+                        ("container_obj", Expr::U64(9)),
+                        ("obj_index", Expr::U64(0)),
+                    ]),
+                ),
+            ]
+        };
+        // in each section, the huge subsection comes both before and after one that is not
+        let sections = || {
+            Expr::Seq(vec![
+                variant(
+                    "new_xref",
+                    record(vec![(
+                        "xref",
+                        Expr::Seq(vec![
+                            subsection(u64::MAX, vec![new_entry(100)]),
+                            subsection(1, vec![new_entry(101), new_entry(102)]),
+                            subsection(u64::MAX, vec![new_entry(103)]),
+                            subsection(50, other_entries()),
+                        ]),
+                    )]),
+                ),
+                variant(
+                    "old_xref",
+                    record(vec![(
+                        "xref",
+                        record(vec![(
+                            "entries",
+                            Expr::Seq(vec![
+                                subsection(u64::MAX, vec![old_entry(200)]),
+                                subsection(10, vec![old_entry(210), old_entry(211)]),
+                                subsection(u64::MAX, vec![old_entry(201)]),
+                            ]),
+                        )]),
+                    )]),
+                ),
+            ])
+        };
+        let cases = [
+            (0, None),
+            (1, Some(101)),
+            (2, Some(102)),
+            (3, None),
+            (10, Some(210)),
+            (11, Some(211)),
+            (12, None),
+            (u64::MAX - 1, None),
+            (u64::MAX, Some(103)),
+        ];
+        for (obj, offset) in cases {
+            let module = FormatModule::new();
+            let f = compute(xref_entry_for(sections(), Expr::U64(obj)));
+            let program = Compiler::compile_program(&module, &f).unwrap();
+            let found = program.run(ReadCtxt::new(b"")).map(|(v, _)| v);
+            let expected = Value::Option(offset.map(|offset| {
+                Box::new(Value::Variant(
+                    "at".into(),
+                    Box::new(Value::Record(vec![
+                        ("offset".into(), Value::U64(offset)),
+                        ("gen".into(), Value::U64(0)),
+                    ])),
+                ))
+            }));
+            assert_eq!(found.unwrap(), expected, "object {obj}");
+        }
     }
 
     /// `pdf.resolve_ref` follows the DaeDaLus host: the newest entry decides; a missing, free
