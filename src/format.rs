@@ -168,12 +168,15 @@ pub enum Format {
     ///
     /// When `f` is ASCII-hinted ([`StyleHint::AsciiStr`] or [`StyleHint::AsciiChar`]) and only the
     /// parsed value is kept (`count` is projected away, by [`Format::Map`] or by
-    /// [`Format::LetFormat`] into [`Format::Compute`]), the projection as a whole must be wrapped
-    /// in the same hint, even if that duplicates the hint on `f`:
+    /// [`Format::LetFormat`] into [`Format::Compute`]), the hint must be on the projection as a
+    /// whole. [`transfer_hint`](crate::helper::transfer_hint) moves it there:
     ///
     /// ```text
-    /// hint(AsciiStr, map(SkipTo(hint(AsciiStr, f)), lambda("x", tuple_proj(var("x"), 1))))
+    /// transfer_hint(f, |f, h| h(map(SkipTo(f), lambda("x", tuple_proj(var("x"), 1)))))
     /// ```
+    ///
+    /// A hint inside the definition of a [`FormatRef`](crate::FormatRef) can't be seen from a call
+    /// to it, so must be repeated on the call.
     ///
     /// The hint on `f` describes the second element of the tuple, and is not visible through the
     /// projection: without the outer hint, the value prints as raw bytes.
@@ -992,6 +995,43 @@ impl Format {
 }
 
 impl Format {
+    /// Returns the outermost [`StyleHint`] of the format, if any. If the format is a [`Format::Hint`], returns that hint; otherwise returns `None`.
+    pub fn get_hint(&self) -> Option<&StyleHint> {
+        match self {
+            Format::Hint(hint, _) => Some(hint),
+            _ => None,
+        }
+    }
+
+    /// Extracts the outermost [`StyleHint`] of the format, if any.
+    ///
+    /// If the format is a [`Format::Hint`], returns that hint and the inner format; otherwise, returns the original format wrapped in `Err`.
+    pub fn extract_hint(self) -> Result<(StyleHint, Format), Format> {
+        match self {
+            Format::Hint(hint, inner) => Ok((hint, *inner)),
+            _ => Err(self),
+        }
+    }
+
+    /// Wraps the format in a [`Format::Hint`] with the given [`StyleHint`].
+    ///
+    /// # Notes
+    ///
+    /// As implemented, [`StyleHint`]s are non-additive, and a format wrapped in multiple layers of [`Format::Hint`] will be treated
+    /// as if it were wrapped in only the outermost layer. Therefore, this method is intended to be used only once per format,
+    /// and should not be called on a format that is already wrapped in a [`Format::Hint`].
+    pub fn with_hint(self, hint: StyleHint) -> Format {
+        #[cfg(debug_assertions)]
+        {
+            if let Some(_) = self.get_hint() {
+                log::warn!(
+                    "Format::with_hint called on a format that is already wrapped in a Format::Hint"
+                );
+            }
+        }
+        Format::Hint(hint, Box::new(self))
+    }
+
     /// Unwraps procedural layers like [`Format::Slice`], [`Format::MonadSeq`], [`Format::Permit`],
     /// and other non-hint, non-structural wrappers around 'inner' formats.
     ///

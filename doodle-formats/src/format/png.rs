@@ -3,7 +3,7 @@ use doodle::helper::*;
 use doodle::{Expr, Format, FormatModule, FormatRef, Pattern};
 
 fn null_terminated(f: Format) -> Format {
-    chain(f, "val", monad_seq(is_byte(0), compute(var("val"))))
+    followed_by(f, is_byte(0))
 }
 
 pub fn main(
@@ -141,11 +141,14 @@ pub fn main(
     let itxt = module.define_format(
         "png.itxt",
         record([
-            ("keyword", null_terminated(keyword.call())),
+            ("keyword", null_terminated(mk_ascii_string(keyword.call()))),
             ("compression-flag", byte_in([0, 1])),
             ("compression-method", is_byte(0)),
             ("language-tag", asciiz_string()), // REVIEW - there are specific rules to this (1-8--character ascii-only words separated by hyphens)
-            ("translated-keyword", null_terminated(utf8text_nz.call())),
+            (
+                "translated-keyword",
+                null_terminated(mk_utf8_string(utf8text_nz.call())),
+            ),
             ("text", {
                 if_then_else(
                     Expr::IntRel(
@@ -166,7 +169,10 @@ pub fn main(
     let iccp = module.define_format(
         "png.iccp",
         record(vec![
-            ("profile-name", null_terminated(keyword.call())),
+            (
+                "profile-name",
+                null_terminated(mk_ascii_string(keyword.call())),
+            ),
             ("compression-method", is_byte(0)), // NOTE: 0 := deflate is the only defined value
             ("compressed-profile", zlib.call()),
         ]),
@@ -186,7 +192,7 @@ pub fn main(
     let text = module.define_format(
         "png.text",
         record([
-            ("keyword", null_terminated(keyword.call())),
+            ("keyword", null_terminated(mk_ascii_string(keyword.call()))),
             ("text", mk_ascii_string(repeat(ascii_char()))),
         ]),
     );
@@ -305,7 +311,7 @@ pub fn main(
     let ztxt = module.define_format(
         "png.ztxt",
         record([
-            ("keyword", null_terminated(keyword.call())),
+            ("keyword", null_terminated(mk_ascii_string(keyword.call()))),
             ("compression-method", is_byte(0)),
             ("compressed-text", zlib_latin1),
         ]),
@@ -348,7 +354,10 @@ pub fn main(
     let splt = module.define_format(
         "png.splt",
         record([
-            ("palette-name", null_terminated(keyword.call())),
+            (
+                "palette-name",
+                null_terminated(mk_ascii_string(keyword.call())),
+            ),
             // Sample depth is 8 or 16
             ("sample-depth", byte_in([8, 16])),
             ("palette", palette_entries(var("sample-depth"))),
