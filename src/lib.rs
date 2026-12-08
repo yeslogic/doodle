@@ -21,22 +21,18 @@ pub(crate) use self::core::{
     seq_elem_or_any, unsigned_or_any, validation, valuetype,
 };
 
-pub mod decoder;
-
 pub(crate) mod fixed;
 
-pub mod error;
 pub mod helper;
-pub mod loc_decoder;
 pub mod numeric;
 pub mod output;
 pub mod parser;
 mod precedence;
 pub mod prelude;
-pub mod read;
 pub(crate) mod recursion;
 
-pub mod scope;
+mod runtime;
+pub use runtime::{decoder, error, loc_decoder, read, scope};
 
 mod typecheck;
 pub use typecheck::{TCResult, base_set, error::TCError, typecheck};
