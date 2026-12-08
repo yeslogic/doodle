@@ -11,19 +11,19 @@ pub mod codegen;
 
 mod core;
 pub use self::core::{
-    Arith, BaseKind, BaseType, CommonOp, DynFormat, Endian, Expr, FixedReadKind, Format,
+    Arith, BaseKind, BaseType, CommonOp, DepFormat, DynFormat, Endian, Expr, FixedReadKind, Format,
     FormatModule, FormatRef, IntRel, IntoLabel, KeySearch, Label, Pattern, ProjKind, RepeatRange,
-    StyleHint, TypeHint, UnaryOp, ValueType, ViewExpr, ViewFormat, format, marker,
+    StyleHint, TypeHint, TypeScope, UnaryOp, ValueKind, ValueType, ViewExpr, ViewFormat, dep_ref,
+    format, marker,
 };
 pub(crate) use self::core::{
-    bool_or_any, mk_value_expr, pattern, seq_elem_or_any, unsigned_or_any, validation, valuetype,
+    OwnedRecordFormat, RecordBuilder, bool_or_any, mk_value_expr, pattern, record_fmt,
+    seq_elem_or_any, unsigned_or_any, validation, valuetype,
 };
 
 pub mod decoder;
 
-pub mod dep_ref;
 pub(crate) mod fixed;
-pub use dep_ref::DepFormat;
 
 pub mod error;
 pub mod helper;
@@ -48,12 +48,6 @@ mod match_tree;
 pub(crate) use match_tree::MATCH_TREE_MAX_DEPTH;
 pub use match_tree::{MatchTree, MaybeTyped};
 pub(crate) use match_tree::{Next, NextDependence};
-
-mod type_scope;
-pub use type_scope::{TypeScope, ValueKind};
-
-pub(crate) mod record_fmt;
-pub(crate) use record_fmt::{OwnedRecordFormat, RecordBuilder};
 
 #[cfg(test)]
 mod test;
