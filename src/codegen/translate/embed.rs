@@ -1,4 +1,5 @@
 use super::*;
+use crate::codegen::*;
 
 #[derive(Clone, Copy, Eq, PartialEq, Debug)]
 pub(super) enum ByteCriterion {
@@ -188,7 +189,7 @@ fn embed_matchtree(tree: &MatchTree, ctxt: ProdCtxt<'_>) -> GenBlock {
     GenBlock { stmts, ret }
 }
 
-pub(super) fn embed_view_expr(view: &TypedViewExpr<GenType>) -> RustExpr {
+pub(crate) fn embed_view_expr(view: &TypedViewExpr<GenType>) -> RustExpr {
     match view {
         TypedViewExpr::Var(name) => RustExpr::local(name.clone()),
         TypedViewExpr::Offset(base, offset) => {
@@ -198,7 +199,7 @@ pub(super) fn embed_view_expr(view: &TypedViewExpr<GenType>) -> RustExpr {
     }
 }
 
-pub(super) fn embed_pattern(pat: &GTPattern) -> RustPattern {
+pub(crate) fn embed_pattern(pat: &GTPattern) -> RustPattern {
     match pat {
         TypedPattern::Tuple(_, elts) => match elts.as_slice() {
             [TypedPattern::Wildcard(..)] => RustPattern::Fill,
@@ -867,7 +868,7 @@ fn try_as_matches_macro_cases(
 }
 
 /// Shorthand for embedding an expression with `ExprInfo::Natural`
-pub(super) fn embed_expr_nat(expr: &TypedExpr<GenType>) -> RustExpr {
+pub(crate) fn embed_expr_nat(expr: &TypedExpr<GenType>) -> RustExpr {
     embed_expr(expr, ExprInfo::Natural)
 }
 
@@ -885,7 +886,7 @@ fn embed_as_cast(x: &TypedExpr<GenType>, target: PrimType) -> RustExpr {
 }
 
 /// Shorthand for embedding an expression with `ExprInfo::EmbedOwned`
-pub(super) fn embed_expr_owned(x: &TypedExpr<GenType>) -> RustExpr {
+pub(crate) fn embed_expr_owned(x: &TypedExpr<GenType>) -> RustExpr {
     embed_expr(x, ExprInfo::EmbedOwned)
 }
 
