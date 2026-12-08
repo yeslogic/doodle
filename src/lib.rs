@@ -5,6 +5,13 @@ use crate::bounds::Bounds;
 use crate::byte_set::ByteSet;
 
 pub mod alt;
+
+mod analysis;
+#[cfg(test)]
+pub(crate) use analysis::MATCH_TREE_MAX_DEPTH;
+pub use analysis::{MatchTree, MaybeTyped};
+pub(crate) use analysis::{Next, NextDependence, fixed, recursion};
+
 pub mod bounds;
 pub mod byte_set;
 pub mod codegen;
@@ -21,15 +28,12 @@ pub(crate) use self::core::{
     seq_elem_or_any, unsigned_or_any, validation, valuetype,
 };
 
-pub(crate) mod fixed;
-
 pub mod helper;
 pub mod numeric;
 pub mod output;
 pub mod parser;
 mod precedence;
 pub mod prelude;
-pub(crate) mod recursion;
 
 mod runtime;
 pub use runtime::{decoder, error, loc_decoder, read, scope};
@@ -38,12 +42,6 @@ mod typecheck;
 pub use typecheck::{TCResult, base_set, error::TCError, typecheck};
 mod util;
 pub(crate) use util::IxHeap;
-
-mod match_tree;
-#[cfg(test)]
-pub(crate) use match_tree::MATCH_TREE_MAX_DEPTH;
-pub use match_tree::{MatchTree, MaybeTyped};
-pub(crate) use match_tree::{Next, NextDependence};
 
 #[cfg(test)]
 mod test;
