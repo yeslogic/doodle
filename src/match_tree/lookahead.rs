@@ -2,8 +2,8 @@ use super::*;
 
 /// Global (per FormatModule) cache structure recording 'depends-on-next' judgements for each level.
 ///
-/// [`Compiler`](decoder::Compiler) and [`GTCompiler`](codegen::GTCompiler) use `(level, next)`
-/// keying to store the converted `Decoder`/`TypedDecoder` for the format at a given level, for
+/// [`Compiler`](crate::decoder::Compiler) and [`GTCompiler`](crate::codegen::GTCompiler) use
+/// `(level, next)` keying to store the converted `Decoder`/`TypedDecoder` for the format at a given level, for
 /// each meaningfully distinct continuation that can appear after it in the format call-graph.
 /// For any level whose format is continuation-agnostic, [`Next::Empty`] is always used, and thus
 /// only one decoder is stored for that level. Otherwise, `(level, next)` is stored for each
