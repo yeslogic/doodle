@@ -972,6 +972,69 @@ impl TypeChecker {
     }
 }
 
+// SECTION - conversion and unification of embedded type-representations
+impl TypeChecker {
+    /// Converts a `UType` to Weak Head-Normal Form `VType` by unchaining as many meta-variables as required, after performing
+    /// a sanity check to eliminate potential infinite types from consideration.
+    ///
+    /// Will avoid panicking at all costs, even if it requires returning a non-WHNF variable.
+    ///
+    /// # Panics
+    ///
+    /// Will only ever panic if `t` is an infinite type.
+    pub(super) fn to_whnf_vtype(&self, t: Rc<UType>) -> VType {
+        assert!(!self.is_infinite_type(t.clone()));
+        match t.as_ref() {
+            UType::Var(v) => {
+                let v0 = self.get_canonical_uvar(*v);
+                match &self.constraints[v0.0] {
+                    Constraints::Invariant(Constraint::Equiv(ut)) => self.to_whnf_vtype(ut.clone()),
+                    Constraints::Invariant(Constraint::Elem(bs)) => VType::Base(*bs),
+                    Constraints::Invariant(Constraint::OrdKey) => VType::Base(BaseSet::UAny),
+                    Constraints::Invariant(Constraint::Proj(ps)) => self.proj_shape_to_vtype(ps),
+                    Constraints::Invariant(Constraint::NumTree(is)) => VType::Int(*is),
+                    Constraints::Variant(vmid) => VType::IndefiniteUnion(*vmid),
+                    Constraints::Indefinite => VType::Abstract(v0.into()),
+                }
+            }
+            _ => VType::Abstract(t),
+        }
+    }
+
+    fn unify_var_valuetype_union<'a>(
+        &mut self,
+        var: UVar,
+        branches: impl IntoIterator<Item = (&'a Label, &'a ValueType)> + 'a,
+    ) -> TCResult<()> {
+        for (lbl, branch_vt) in branches.into_iter() {
+            let ut = if let Some(ut) = UType::from_valuetype(branch_vt) {
+                Rc::new(ut)
+            } else {
+                let branch_var = self.get_new_uvar();
+                self.unify_var_valuetype(branch_var, branch_vt)?;
+                branch_var.into()
+            };
+            self.add_uvar_variant(var, lbl.clone(), ut)?;
+        }
+        Ok(())
+    }
+
+    /// Attempts to coerce `prim` to a member of `bs` and returns a constraint `c` if successful, or an error otherwise.
+    fn unify_primint_baseset(prim: PrimInt, bs: BaseSet) -> TCResult<Constraint> {
+        if bs.is_empty() {
+            return Err(CrossLayerNumericError::EmptyBase.into());
+        }
+
+        let ps = IntSet::try_from_base_set(bs)?;
+        if !ps.contains(prim) {
+            return Err(CrossLayerNumericError::PrimNotInBaseSet(prim, bs).into());
+        } else {
+            Ok(Constraint::NumTree(IntSet::Single(prim)))
+        }
+    }
+}
+// !SECTION
+
 // SECTION - low-level methods dealing with UVar aliasing concerns
 impl TypeChecker {
     /// Performs re-aliasing, recanonicalization, and any other constraint propagation as necessary,

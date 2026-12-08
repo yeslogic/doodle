@@ -110,7 +110,7 @@ numeric type.
 
 `Expr::SeqLength` is typed `ValueType::NumericHole`, like `Format::Pos`, and evaluates to an Auto Numeric. The `Expr`s with implied 'sequence index' or 'sequence length' arguments (`SeqIx`, `SubSeq`, `SubSeqInflate`, `Dup`) accept any unsigned type or `NumericHole` there, via `is_unsigned_or_auto` (see `doc/SEQLEN_PLAN.md`).
 
-## [`TypeChecker`](/src/typecheck.rs)
+## [`TypeChecker`](/src/typecheck/mod.rs)
 
 The `TypeChecker` engine ascribes more specific types for any Numeric, and infers set-based constraints on certain `Expr` nodes that `infer_type` currently hard-codes to return specific `ValueType`s for.
 

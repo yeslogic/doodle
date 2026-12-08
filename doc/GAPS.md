@@ -21,7 +21,7 @@ As currently implemented, the `TypeChecker` requires all metavariables given a `
 even those for interior-nodes whose actual types may not need to be unambiguous for the overall format's
 type to be fully unambiguous, have an unambiguous resolution to a `BaseType`.
 
-A new unit test in `typecheck.rs`, [`expr_as_cast_over_uany_forces_type`](/src/typecheck.rs#L4791), exercises a desired
+A new unit test in `typecheck/tests.rs`, [`expr_as_cast_over_uany_forces_type`](/src/typecheck/tests.rs#L436), exercises a desired
 specialization: if a node within an `AsU32` cast (or equivalently for the other fixed-output-type unsigned-int casts)
 is constrained only by `BaseSet::UAny`, or similarly has multiple valid solutions without a clear tiebreaker, the presence
 of the `AsU32` cast itself should resolve the ambiguity to force the inner and outer node-types to agree, such that the
