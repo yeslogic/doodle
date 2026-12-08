@@ -1,9 +1,9 @@
-use super::*;
+use crate::codegen::*;
 
 type RustBlock = (Vec<RustStmt>, Option<RustExpr>);
 
 #[derive(Debug, Clone)]
-pub(super) enum GenExpr {
+pub(crate) enum GenExpr {
     /// One-to-one lifted `RustExpr` without exposure for further modifications
     Embed(RustExpr),
     /// Construction of a value for an anon-tuple or a locally-defined type
@@ -193,7 +193,7 @@ impl GenExpr {
 /// to accomplish on a pure `RustStmt` tree without annotations or introspection
 /// rules that are very fragile and difficult to reason about.
 #[derive(Clone, Debug)]
-pub(super) enum GenStmt {
+pub(crate) enum GenStmt {
     /// Evaluate a `GenExpr` without binding its value locally
     Expr(GenExpr),
     /// One-to-one lifted `RustStmt` without exposure for further modifications
@@ -232,7 +232,7 @@ impl GenStmt {
 
 /// Abstraction for thunk constructed directly from a body (`GenBlock`)
 #[derive(Debug, Clone)]
-pub(super) struct GenThunk {
+pub(crate) struct GenThunk {
     thunk_body: GenBlock,
 }
 
@@ -249,7 +249,7 @@ impl GenThunk {
 pub(super) type GenControl = RustControl<GenBlock>;
 
 #[derive(Debug, Clone, Default)]
-pub(super) struct GenBlock {
+pub(crate) struct GenBlock {
     pub(super) stmts: Vec<GenStmt>,
     pub(super) ret: Option<GenExpr>,
 }

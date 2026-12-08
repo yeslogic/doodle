@@ -70,20 +70,12 @@ use typed_format::{
 mod util;
 use util::{BTree, MapLike, StableMap};
 
-mod case_logic;
-pub use case_logic::*;
 mod elaborator;
 pub use elaborator::*;
-mod embed;
-use embed::*;
-mod gen_ast;
-use gen_ast::*;
-mod lambda;
-pub(crate) use lambda::*;
 mod lift;
 pub use lift::*;
-mod refutability;
-use refutability::*;
+mod translate;
+pub use translate::*;
 
 pub(crate) type Typed<T> = (T, GenType);
 

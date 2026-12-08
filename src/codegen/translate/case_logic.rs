@@ -1,4 +1,5 @@
 use super::*;
+use crate::codegen::*;
 
 #[derive(Clone, Copy)]
 pub(crate) struct ProdCtxt<'a> {
@@ -27,7 +28,7 @@ pub(crate) trait ToAst {
 /// is more resilient to changes both upstream (in the Decoder model)
 /// and downstream (in the API made available for generated code to use)
 #[derive(Clone, Debug)]
-pub(super) enum CaseLogic<ExprT = Expr> {
+pub(crate) enum CaseLogic<ExprT = Expr> {
     Derived(DerivedLogic<ExprT>),
     Engine(EngineLogic<ExprT>),
     Other(OtherLogic<ExprT>),
@@ -87,7 +88,7 @@ impl_toast_caselogic!(GTExpr);
 
 /// Cases that require no recursion into other case-logic
 #[derive(Clone, Debug)]
-pub(super) enum SimpleLogic<ExprT, ViewExprT = TypedViewExpr<GenType>> {
+pub(crate) enum SimpleLogic<ExprT, ViewExprT = TypedViewExpr<GenType>> {
     /// Fails, with the message of its `Format::FailWith`, if any
     Fail(FailMsg),
     ExpectEnd,
@@ -211,7 +212,7 @@ impl ToAst for SimpleLogic<GTExpr> {
 }
 
 #[derive(Clone, Debug)]
-pub(super) enum ViewLogic<ExprT> {
+pub(crate) enum ViewLogic<ExprT> {
     LetView(Label, Box<CaseLogic<ExprT>>),
     CaptureBytes(RustExpr, RustExpr),
     ReadArray(RustExpr, RustExpr, GTFixedReadKind),
@@ -273,7 +274,7 @@ impl ToAst for ViewLogic<GTExpr> {
 }
 
 #[derive(Clone, Debug)]
-pub(super) enum EngineLogic<ExprT> {
+pub(crate) enum EngineLogic<ExprT> {
     Slice(RustExpr, Box<CaseLogic<ExprT>>),
     Peek(Box<CaseLogic<ExprT>>),
     Bits(Box<CaseLogic<ExprT>>),
@@ -379,7 +380,7 @@ where
 
 /// Cases where a constant block of logic is repeated (0 or more times)
 #[derive(Clone, Debug)]
-pub(super) enum RepeatLogic<ExprT> {
+pub(crate) enum RepeatLogic<ExprT> {
     /// Evaluates a matchtree and continues if it is matched
     Repeat0ContinueOnMatch(MatchTree, Box<CaseLogic<ExprT>>),
     /// evaluates a matchtree and breaks if it is matched
@@ -682,7 +683,7 @@ where
 
 /// Cases that apply other case-logic in sequence to an incrementally updated input
 #[derive(Clone, Debug)]
-pub(super) enum SequentialLogic<ExprT> {
+pub(crate) enum SequentialLogic<ExprT> {
     AccumTuple {
         constructor: Option<Constructor>,
         elements: Vec<CaseLogic<ExprT>>,
@@ -780,7 +781,7 @@ where
 
 /// Catch-all for hard-to-classify cases
 #[derive(Clone, Debug)]
-pub(super) enum OtherLogic<ExprT> {
+pub(crate) enum OtherLogic<ExprT> {
     Descend(MatchTree, Vec<CaseLogic<ExprT>>),
     ExprMatch(
         RustExpr,
@@ -898,7 +899,7 @@ where
 
 /// Cases that require processing of multiple cases in parallel (on the same input-state)
 #[derive(Clone, Debug)]
-pub(super) enum ParallelLogic<ExprT> {
+pub(crate) enum ParallelLogic<ExprT> {
     Alts(Vec<CaseLogic<ExprT>>),
 }
 
@@ -974,7 +975,7 @@ where
 
 /// Cases that recurse into other case-logic only once
 #[derive(Clone, Debug)]
-pub(super) enum DerivedLogic<ExprT> {
+pub(crate) enum DerivedLogic<ExprT> {
     WrapSome(Box<CaseLogic<ExprT>>),
     /// Wraps the constructed value of `inner` in `Box::new(..)` - used at a construction site
     /// whose target position is `CompType::RecBox`-wrapped (a self/mutually-recursive reference
@@ -1268,7 +1269,7 @@ impl ToAst for DerivedLogic<GTExpr> {
 }
 
 #[derive(Clone, Debug)]
-pub(super) enum DynamicLogic<ExprT> {
+pub(crate) enum DynamicLogic<ExprT> {
     Huffman(Label, ExprT, Option<ExprT>),
 }
 
@@ -1295,22 +1296,22 @@ impl ToAst for DynamicLogic<GTExpr> {
 }
 
 /// Template-name production function for the default, pre-replacement-pass string to use for a Decoder-Function based on a unique IxLabel.
-pub(super) fn decoder_fname(ixlabel: IxLabel) -> Label {
+pub(crate) fn decoder_fname(ixlabel: IxLabel) -> Label {
     Label::from(format!("Decoder{}", ixlabel.to_usize()))
 }
 
 #[derive(Clone, Debug)]
 pub struct DecoderFn<ExprT> {
     /// If the return-type for the decoder happens to be a locally-defiend ad-hoc type, stores the raw identifier for said ad-hoc type.
-    pub(super) adhoc_name: Option<Label>,
+    pub(crate) adhoc_name: Option<Label>,
     /// Unique index-based identifier fragment as the canonical identifier before ad-hoc name cribbing or rebinding passes.
-    pub(super) ixlabel: IxLabel,
+    pub(crate) ixlabel: IxLabel,
     /// Semi-abstract parse-logic translated from the corresponding `TypedDecoder`.
-    pub(super) logic: CaseLogic<ExprT>,
+    pub(crate) logic: CaseLogic<ExprT>,
     /// Possibly-none list of arguments, beyond the parse-object (`&mut Parser<'_>`), that the decoder depends on (for value-dependent or view-dependent formats).
-    pub(super) extra_args: Option<Vec<(Label, GenType)>>,
+    pub(crate) extra_args: Option<Vec<(Label, GenType)>>,
     /// RustType of the return-object (what `PResult` ends up being parametrized with).
-    pub(super) ret_type: RustType,
+    pub(crate) ret_type: RustType,
 }
 
 impl<ExprT> ToAst for DecoderFn<ExprT>

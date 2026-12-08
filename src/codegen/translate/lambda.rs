@@ -1,4 +1,5 @@
 use super::*;
+use crate::codegen::*;
 
 /// Marker-type for different syntactic categories of closure, with respect to what type of
 /// capture they perform (i.e. move or borrow)
@@ -155,7 +156,7 @@ pub(super) fn embed_lambda_dft(expr: &GTExpr, kind: ClosureKind, needs_ok: bool)
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct TypedLambda<TypeRep> {
+pub(crate) struct TypedLambda<TypeRep> {
     head: Label,
     pub(super) head_type: TypeRep,
     kind: ClosureKind,
@@ -166,7 +167,7 @@ pub(super) struct TypedLambda<TypeRep> {
 }
 
 /// REVIEW - consider how GenLambda and GenBlock interoperate (or, possibly, fail to)
-pub(super) type GenLambda = TypedLambda<GenType>;
+pub(crate) type GenLambda = TypedLambda<GenType>;
 
 impl GenLambda {
     pub fn get_head_var(&self) -> &Label {
@@ -416,7 +417,12 @@ impl GenLambda {
     /// # Panics
     ///
     /// Will panic if called on a [`GenLambda`] that is not a pair-lambda.
-    pub fn apply_pair(&self, param0: RustExpr, param1: RustExpr, body_info: ExprInfo) -> RustExpr {
+    pub(super) fn apply_pair(
+        &self,
+        param0: RustExpr,
+        param1: RustExpr,
+        body_info: ExprInfo,
+    ) -> RustExpr {
         let beta_reducible = self.is_beta_reducible();
         match (self.kind, beta_reducible) {
             (_, false) => {
@@ -443,7 +449,7 @@ impl GenLambda {
 
     /// Abstraction layer that allows for conditional selection of embed-closure-then-call
     /// and beta-reduction strategies.
-    pub fn apply(&self, param: RustExpr, body_info: ExprInfo) -> RustExpr {
+    pub(super) fn apply(&self, param: RustExpr, body_info: ExprInfo) -> RustExpr {
         if self.should_beta_reduce(&param) {
             self.beta_reduce(param, body_info)
         } else {

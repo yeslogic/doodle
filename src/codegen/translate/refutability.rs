@@ -1,7 +1,7 @@
-use super::*;
+use crate::codegen::*;
 
 #[derive(Clone, Copy, Debug, PartialOrd, PartialEq, Ord, Eq, Default)]
-pub(super) enum Refutability {
+pub(crate) enum Refutability {
     Refutable,
     #[default]
     Indeterminate,
@@ -38,7 +38,7 @@ impl Refutability {
 /// after modifying the pattern-set, `A` is also provisionally required to be `Clone`, though this
 /// is not a hard requirement and merely exists to preserve identifying information for the aforementioned
 /// debug-panics.
-pub(super) fn refutability_check<A: std::fmt::Debug + Clone>(
+pub(crate) fn refutability_check<A: std::fmt::Debug + Clone>(
     head_type: &GenType,
     cases: &[(TypedPattern<GenType>, A)],
 ) -> Refutability {
