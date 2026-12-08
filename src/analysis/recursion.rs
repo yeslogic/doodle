@@ -4,7 +4,7 @@ use std::collections::HashSet;
 /// Alias for clarifying the semantics in `match_bounds` and `lookahead_bounds` on `Format` and `TypedFormat`
 pub type OpenSet = HashSet<usize>;
 
-/// Analog to [`MatchTreeStep::guarded`](crate::MatchTreeStep::guarded) for the purposes
+/// Analog to [`MatchTreeStep::guarded`](crate::analysis::match_tree::MatchTreeStep::guarded) for the purposes
 /// of Format bounds-prediction using [`OpenSet`].
 pub(crate) fn guarded_bounds<F>(level: usize, open: &mut OpenSet, f: F) -> RecursiveBounds
 where

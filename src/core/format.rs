@@ -3,7 +3,7 @@ use std::num::NonZeroUsize;
 
 use serde::Serialize;
 
-use crate::{Bounds, DynFormat, Expr, IntoLabel, Label, StyleHint, TypeHint, ViewExpr, ViewFormat};
+use crate::{Bounds, Expr, FixedReadKind, IntoLabel, Label, StyleHint, TypeHint, ViewExpr};
 
 use crate::FormatModule;
 use crate::byte_set::ByteSet;
@@ -206,6 +206,22 @@ pub enum Format {
     Enforce(Box<Format>),
     /// Parse a format but downgrade any errors it produces to warnings, evaluating the provided expr to produce a fallback value if it has already failed
     Permit(Box<Format>, Box<Expr>),
+}
+
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize)]
+pub enum DynFormat {
+    /// Huffman(lengths, values)
+    Huffman(Box<Expr>, Option<Box<Expr>>),
+}
+
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize)]
+pub enum ViewFormat {
+    /// CaptureBytes(N): captures a slice of N bytes from the start of the View
+    CaptureBytes(Box<Expr>),
+    /// ReadArray(M, Kind): captures an array of M elements of the indicated Kind
+    ReadArray(Box<Expr>, FixedReadKind),
+    /// ReifyView: produces a value-element that encapsulates the View-object
+    ReifyView,
 }
 
 /// Inclusive bounds `min..=max` on the number of repetitions in a [`Format::RepeatBetween`].
