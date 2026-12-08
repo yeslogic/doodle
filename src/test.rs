@@ -3,8 +3,8 @@ use std::rc::Rc;
 
 use anyhow::Result as AResult;
 
+use crate::analysis::match_tree::{CycleGuard, MatchTreeError, MatchTreeStep, lookahead_analyses};
 use crate::helper::compute;
-use crate::match_tree::{CycleGuard, MatchTreeError, MatchTreeStep, lookahead_analyses};
 use decoder::Value;
 use read::ReadCtxt;
 
