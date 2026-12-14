@@ -128,3 +128,94 @@ fn sample_expr() {
     );
     expect_fragment_top(&re, "this.append(&mut other)")
 }
+
+/// Prints the body of `fn f(x: <type of x after `selective_borrow`>)` after resolution, where `x`
+/// is elaborated as having type `elaborated`.
+fn print_resolved(elaborated: &RustType, body: impl FnOnce(RustExpr) -> Vec<RustStmt>) -> String {
+    use resolve::{Resolvable, ResolveScope};
+
+    let param = RustType::selective_borrow(None, Mut::Immutable, elaborated.clone());
+    let owned_x = RustExpr::local("x").owned(elaborated.clone());
+    let sig = FnSig::new(vec![("x".into(), param)], None);
+    let mut f = RustFn::new("f", None, sig, body(owned_x));
+    f.resolve(&ResolveScope::new(&analysis::SourceContext::from(&[][..])));
+    f.to_fragment().to_string()
+}
+
+/// A `Vec<T>` parameter is passed as `&[T]`, which is copied rather than cloned.
+#[test]
+fn slice_param_is_not_cloned() {
+    let vec_u8 = RustType::vec_of(PrimType::U8.into());
+    let src = print_resolved(&vec_u8, |x| vec![RustStmt::assign("y", x)]);
+    assert!(src.contains("x: &[u8]"), "{src}");
+    assert!(src.contains("let y = x;"), "{src}");
+}
+
+/// Borrowed parameters other than slices still need to be cloned.
+#[test]
+fn borrowed_non_slice_param_is_cloned() {
+    let opt_vec = CompType::Option(Box::new(RustType::vec_of(PrimType::U8.into()))).into();
+    let src = print_resolved(&opt_vec, |x| vec![RustStmt::assign("y", x)]);
+    assert!(src.contains("x: &Option<Vec<u8>>"), "{src}");
+    assert!(src.contains("let y = x.clone();"), "{src}");
+}
+
+/// A local variable that shadows a slice parameter is an actual `Vec<T>`, and is cloned.
+#[test]
+fn shadowed_slice_param_is_cloned() {
+    let vec_u8 = RustType::vec_of(PrimType::U8.into());
+
+    // in later statements, but not in the binding itself
+    let src = print_resolved(&vec_u8, |x| {
+        vec![
+            RustStmt::assign("x", RustExpr::local("g").call_with([x.clone()])),
+            RustStmt::assign("y", x),
+        ]
+    });
+    assert!(src.contains("let x = g(x);"), "{src}");
+    assert!(src.contains("let y = x.clone();"), "{src}");
+
+    // in the tail of a block, but not after it
+    let src = print_resolved(&vec_u8, |x| {
+        let bind = RustStmt::assign("x", RustExpr::local("g").call());
+        vec![
+            RustStmt::assign("y", RustExpr::BlockScope(vec![bind], Box::new(x.clone()))),
+            RustStmt::assign("z", x),
+        ]
+    });
+    assert!(src.contains("x.clone()\n}"), "{src}");
+    assert!(src.contains("let z = x;"), "{src}");
+
+    // in the body of a loop, but not in its iterator
+    let src = print_resolved(&vec_u8, |x| {
+        let body = vec![RustStmt::assign("y", x.clone())];
+        vec![RustStmt::Expr(RustExpr::Control(Box::new(
+            RustControl::ForIter("x".into(), Box::new(x), body),
+        )))]
+    });
+    assert!(src.contains("for x in x {"), "{src}");
+    assert!(src.contains("let y = x.clone();"), "{src}");
+
+    // in the body of a closure
+    let src = print_resolved(&vec_u8, |x| {
+        let closure = RustClosure::new_transform("x", None, x);
+        vec![RustStmt::assign("y", RustExpr::Closure(closure))]
+    });
+    assert!(src.contains("|x| x.clone()"), "{src}");
+
+    // in a match-arm whose pattern binds it
+    let src = print_resolved(&vec_u8, |x| {
+        let arm = |lhs: &'static str, rhs: RustExpr| {
+            (
+                MatchCaseLHS::Pattern(RustPattern::CatchAll(Some(lhs.into()))),
+                vec![RustStmt::Return(ReturnKind::Implicit, rhs)],
+            )
+        };
+        let cases = vec![arm("x", x.clone()), arm("w", x.clone())];
+        vec![RustStmt::Expr(RustExpr::Control(Box::new(
+            RustControl::Match(Box::new(x), RustMatchBody::Irrefutable(cases)),
+        )))]
+    });
+    assert!(src.contains("match x {"), "{src}");
+    assert_eq!(src.matches("x.clone()").count(), 1, "{src}");
+}
