@@ -973,6 +973,9 @@ impl ViewExpr {
 mod tests {
     use super::*;
     use crate::helper::*;
+    use crate::numeric::core::{
+        BasicBinOp, BasicUnaryOp, BinOp as NumBinOp, CastOp, MachineRep, UnaryOp as NumUnaryOp,
+    };
 
     #[test]
     fn expr_all_vars_finds_unused_binders() {
@@ -994,5 +997,200 @@ mod tests {
         must_have(&l, ["x"]);
         must_have(&m, ["s", "p"]);
         must_have(&d, ["s", "p"]);
+    }
+
+    fn bind(name: &'static str) -> Pattern {
+        Pattern::Binding(Label::Borrowed(name))
+    }
+
+    fn bvar(name: &'static str) -> Box<Expr> {
+        Box::new(var(name))
+    }
+
+    fn names(idents: &[&'static str]) -> HashSet<Label> {
+        idents.iter().map(|ident| Label::Borrowed(*ident)).collect()
+    }
+
+    /// Expressions paired with the exact set of names they mention.
+    ///
+    /// Within each expression, every child position and binder has a name of its own, so that skipping
+    /// any one of them changes the result.
+    fn all_vars_cases() -> Vec<(Expr, Vec<&'static str>)> {
+        let hint = || ValueType::Any.into();
+        let num_var = |name| Box::new(NumExpr::NumVar(Label::Borrowed(name)));
+
+        vec![
+            // leaves
+            (Expr::Bool(true), vec![]),
+            (Expr::U8(0), vec![]),
+            (Expr::LiftOption(None), vec![]),
+            (var("x"), vec!["x"]),
+            // one child
+            (Expr::AsU8(bvar("x")), vec!["x"]),
+            (Expr::AsChar(bvar("x")), vec!["x"]),
+            (Expr::U16Be(bvar("x")), vec!["x"]),
+            (Expr::SeqLength(bvar("x")), vec!["x"]),
+            (Expr::Unary(UnaryOp::BoolNot, bvar("x")), vec!["x"]),
+            (Expr::TupleProj(bvar("x"), 0), vec!["x"]),
+            (Expr::LiftOption(Some(bvar("x"))), vec!["x"]),
+            // field and variant names are not variables
+            (Expr::RecordProj(bvar("x"), "field".into()), vec!["x"]),
+            (Expr::Variant("Ctor".into(), bvar("x")), vec!["x"]),
+            // two children
+            (
+                Expr::IntRel(IntRel::Eq, bvar("l"), bvar("r")),
+                vec!["l", "r"],
+            ),
+            (
+                Expr::Arith(Arith::Add, bvar("l"), bvar("r")),
+                vec!["l", "r"],
+            ),
+            (Expr::Dup(bvar("l"), bvar("r")), vec!["l", "r"]),
+            (Expr::EnumFromTo(bvar("l"), bvar("r")), vec!["l", "r"]),
+            (Expr::Append(bvar("l"), bvar("r")), vec!["l", "r"]),
+            (Expr::SeqIx(bvar("s"), bvar("i")), vec!["s", "i"]),
+            // three children
+            (
+                Expr::SubSeq(bvar("s"), bvar("i"), bvar("n")),
+                vec!["s", "i", "n"],
+            ),
+            (
+                Expr::SubSeqInflate(bvar("s"), bvar("i"), bvar("n")),
+                vec!["s", "i", "n"],
+            ),
+            // any number of children
+            (
+                Expr::Seq(vec![var("a"), var("b"), var("c")]),
+                vec!["a", "b", "c"],
+            ),
+            (
+                Expr::Tuple(vec![var("a"), var("b"), var("c")]),
+                vec!["a", "b", "c"],
+            ),
+            // labels are the same as the variables, so this says nothing about whether labels are reported
+            (
+                Expr::Record(vec![("a".into(), var("a")), ("b".into(), var("b"))]),
+                vec!["a", "b"],
+            ),
+            // embedded lambdas
+            (
+                Expr::FlatMap(Box::new(lambda("k", var("f"))), bvar("s")),
+                vec!["k", "f", "s"],
+            ),
+            (
+                Expr::FlatMapList(Box::new(lambda("k", var("f"))), hint(), bvar("s")),
+                vec!["k", "f", "s"],
+            ),
+            (
+                Expr::FlatMapAccum(
+                    Box::new(lambda("k", var("f"))),
+                    bvar("i"),
+                    hint(),
+                    bvar("s"),
+                ),
+                vec!["k", "f", "i", "s"],
+            ),
+            (
+                Expr::LeftFold(
+                    Box::new(lambda("k", var("f"))),
+                    bvar("i"),
+                    hint(),
+                    bvar("s"),
+                ),
+                vec!["k", "f", "i", "s"],
+            ),
+            (
+                Expr::FindByKey(
+                    KeySearch::First,
+                    Box::new(lambda("k", var("f"))),
+                    bvar("q"),
+                    bvar("s"),
+                ),
+                vec!["k", "f", "q", "s"],
+            ),
+            // pattern binders
+            (
+                expr_match(var("s"), [(bind("p"), var("a")), (bind("q"), var("b"))]),
+                vec!["s", "p", "a", "q", "b"],
+            ),
+            (
+                expr_destruct(var("s"), bind("p"), var("a")),
+                vec!["s", "p", "a"],
+            ),
+            // numeric sub-language
+            (
+                Expr::Numeric(Box::new(NumExpr::BinOp(
+                    NumBinOp::new(BasicBinOp::Add, None),
+                    num_var("l"),
+                    Box::new(NumExpr::UnaryOp(
+                        NumUnaryOp::new(BasicUnaryOp::Negate, None),
+                        num_var("r"),
+                    )),
+                ))),
+                vec!["l", "r"],
+            ),
+            (
+                Expr::Numeric(Box::new(NumExpr::Cast(
+                    CastOp::arith(MachineRep::U8),
+                    num_var("x"),
+                ))),
+                vec!["x"],
+            ),
+        ]
+    }
+
+    #[test]
+    fn expr_all_vars_visits_every_child() {
+        for (expr, expected) in all_vars_cases() {
+            assert_eq!(expr.all_vars(), names(&expected), "in {expr:?}");
+        }
+    }
+
+    #[test]
+    fn expr_all_vars_finds_nested_pattern_binders() {
+        let pat = Pattern::Tuple(vec![
+            bind("a"),
+            Pattern::Wildcard,
+            Pattern::U8(0),
+            Pattern::Option(None),
+            Pattern::Option(Some(Box::new(bind("b")))),
+            Pattern::Variant("Ctor".into(), Box::new(bind("c"))),
+            Pattern::Seq(vec![bind("d"), Pattern::Tuple(vec![bind("e")])]),
+        ]);
+        let expected = names(&["s", "a", "b", "c", "d", "e"]);
+
+        let m = expr_match(var("s"), [(pat.clone(), Expr::Bool(true))]);
+        assert_eq!(m.all_vars(), expected);
+        let d = expr_destruct(var("s"), pat, Expr::Bool(true));
+        assert_eq!(d.all_vars(), expected);
+    }
+
+    /// `x` is free in the first element and bound in the second; unlike a free-variable analysis,
+    /// `all_vars` draws no distinction between the two.
+    #[test]
+    fn expr_all_vars_ignores_scope() {
+        let bound = lambda("x", var("x"));
+        assert_eq!(bound.all_vars(), names(&["x"]));
+        let both = Expr::Tuple(vec![var("x"), bound]);
+        assert_eq!(both.all_vars(), names(&["x"]));
+    }
+
+    /// Any name that `is_shadowed_by` reacts to must be reported by `all_vars`. The converse does not
+    /// hold, as `all_vars` also reports bound names.
+    #[test]
+    fn expr_all_vars_covers_is_shadowed_by() {
+        let cases = all_vars_cases();
+        let universe: HashSet<&'static str> =
+            cases.iter().flat_map(|(_, vars)| vars.clone()).collect();
+
+        for (expr, _) in &cases {
+            let vars = expr.all_vars();
+            for name in &universe {
+                assert!(
+                    !expr.is_shadowed_by(name) || vars.contains(*name),
+                    "`{name}` is missing from all_vars of {expr:?}"
+                );
+            }
+        }
     }
 }
