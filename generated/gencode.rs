@@ -18077,7 +18077,7 @@ PResult::Ok(deflate_dynamic_huffman { hlit, hdist, hclen, code_length_alphabet_c
 
 /// d#110
 fn Decoder110(input: &mut Parser<'_>, hlit: u8, hdist: u8, code_length_alphabet_code_lengths: &[u8]) -> Result<Vec<deflate_dynamic_huffman_literal_length_distance_alphabet_code_lengths>, ParseError> {
-let code_length_alphabet_format = parse_huffman(code_length_alphabet_code_lengths.clone(), Some([16u8, 17u8, 18u8, 0u8, 8u8, 7u8, 9u8, 6u8, 10u8, 5u8, 11u8, 4u8, 12u8, 3u8, 13u8, 2u8, 14u8, 1u8, 15u8].to_vec()));
+let code_length_alphabet_format = parse_huffman(code_length_alphabet_code_lengths, Some([16u8, 17u8, 18u8, 0u8, 8u8, 7u8, 9u8, 6u8, 10u8, 5u8, 11u8, 4u8, 12u8, 3u8, 13u8, 2u8, 14u8, 1u8, 15u8].to_vec()));
 let mut accum = Vec::new();
 loop {
 let next_elem = {
@@ -20476,7 +20476,7 @@ None
 };
 let per_tuple_variation_data = {
 let mut accum = Vec::new();
-for header in tuple_var_headers.clone() {
+for header in tuple_var_headers {
 let next_elem = {
 let sz = header.variation_data_size as usize;
 input.start_slice(sz)?;

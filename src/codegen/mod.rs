@@ -50,7 +50,7 @@ use rust_ast::{
         heap_optimize::{HeapOptimize, HeapStrategy},
     },
     rebind::Rebindable,
-    resolve::Resolvable,
+    resolve::{Resolvable, ResolveScope},
     *,
 };
 
@@ -301,7 +301,7 @@ pub fn generate_code(module: &FormatModule, top_format: &Format) -> impl ToFragm
     content.add_submodule(RustSubmodule::new("codegen_tests"));
     content.add_submodule(RustSubmodule::new_pub("api_helper"));
     content.rebind(&table);
-    content.resolve(&src_context);
+    content.resolve(&ResolveScope::new(&src_context));
     content
 }
 
