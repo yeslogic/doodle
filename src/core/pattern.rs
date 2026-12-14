@@ -5,6 +5,7 @@ use crate::{BaseType, Expr, Format, FormatModule, IntoLabel, Label, TypeScope, V
 use anyhow::{Result as AResult, anyhow};
 use num_bigint::BigInt;
 use serde::Serialize;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
@@ -46,6 +47,17 @@ fn bounds_cover_base(bounds: &Bounds, b: BaseType) -> bool {
 impl Pattern {
     pub const UNIT: Pattern = Pattern::Tuple(Vec::new());
 
+    /// Helper for constructing a pattern that matches against a literal integer value, regardless of
+    /// the type being matched against. This supports both positive and negative values of signed and unsigned
+    /// integer types.
+    ///
+    /// # Notes
+    ///
+    /// The type of the integer is forced by the type of the expression being matched against,
+    /// and may lead to errors if the given `n` is not representable in that type.
+    ///
+    /// For exampe, `Pattern::z_const(-1)` will match against `ValueType::Int` but will not match against `ValueType::U8`.
+    ///
     pub fn z_const<N>(n: N) -> Pattern
     where
         BigInt: From<N>,
@@ -350,6 +362,29 @@ impl Pattern {
             Pattern::Variant(_, p) => p.shadows(name),
             Pattern::Seq(ps) => ps.iter().any(|p| p.shadows(name)),
             Pattern::Option(opt_p) => opt_p.as_ref().is_some_and(|p| p.shadows(name)),
+        }
+    }
+
+    pub(crate) fn collect_vars(&self, vars: &mut HashSet<Label>) {
+        match self {
+            Pattern::Binding(name) => {
+                vars.insert(name.clone());
+            }
+            Pattern::Wildcard
+            | Pattern::Option(None)
+            | Pattern::Bool(_)
+            | Pattern::U8(_)
+            | Pattern::U16(_)
+            | Pattern::U32(_)
+            | Pattern::U64(_)
+            | Pattern::Int(_)
+            | Pattern::ZConst(_)
+            | Pattern::ZRange(_)
+            | Pattern::Char(_) => {}
+            Pattern::Seq(pats) | Pattern::Tuple(pats) => {
+                pats.iter().for_each(|p| p.collect_vars(vars))
+            }
+            Pattern::Option(Some(p)) | Pattern::Variant(_, p) => p.collect_vars(vars),
         }
     }
 }

@@ -1,7 +1,7 @@
 use anyhow::{Result as AResult, anyhow};
 use serde::Serialize;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 
 use crate::bounds::Bounds;
@@ -267,6 +267,7 @@ pub(crate) fn seq_elem_or_any(t: ValueType) -> Option<ValueType> {
 }
 // !SECTION
 
+// SECTION - `Expr` type inference
 impl Expr {
     // FIXME: is this still an inherent method, or should we have a UD -> TC phase and use get_type_info instead?
     pub(crate) fn infer_type(&self, scope: &TypeScope<'_, ValueType>) -> AResult<ValueType> {
@@ -659,6 +660,114 @@ impl Expr {
             }
         }
     }
+}
+// !SECTION
+
+// SECTION - `Expr`-tree variable detection
+impl Expr {
+    /// Returns a set of all variable identifiers that occur in `self`, whether free or bound,
+    /// and whether they occur as a reference (`Expr::Var`) or a binding (e.g., in a lambda head).
+    ///
+    /// Each variable identifier is only reported once, whether it occurs once
+    /// or multiple times in the expression tree.
+    pub fn all_vars(&self) -> HashSet<Label> {
+        let mut vars = HashSet::new();
+        self.collect_vars(&mut vars);
+        vars
+    }
+
+    /// Appends all variable identifiers that occur in `self` to the given `vars` set, whether free or bound,,
+    /// and whether they occur as a reference (`Expr::Var`) or a binding (e.g., in a lambda head).
+    fn collect_vars(&self, vars: &mut HashSet<Label>) {
+        match self {
+            // base case - this is the main node that appends to `vars`, everything else either recurses or does nothing
+            Expr::Var(ident) => {
+                vars.insert(ident.clone());
+            }
+            // special cases - lambdas, matching, and destructuring can all bind variables, so we add them to `vars`, but otherwise recurse into the body
+            Expr::Lambda(head_var, expr) => {
+                vars.insert(head_var.clone());
+                expr.collect_vars(vars);
+            }
+            Expr::Match(expr, branches) => {
+                expr.collect_vars(vars);
+                branches.iter().for_each(|(pat, body)| {
+                    pat.collect_vars(vars);
+                    body.collect_vars(vars);
+                });
+            }
+            Expr::Destructure(lhs, pat, rhs) => {
+                lhs.collect_vars(vars);
+                pat.collect_vars(vars);
+                rhs.collect_vars(vars);
+            }
+            // leaf nodes that cannot contain any variables
+            Expr::Bool(_)
+            | Expr::U8(_)
+            | Expr::U16(_)
+            | Expr::U32(_)
+            | Expr::U64(_)
+            | Expr::LiftOption(None) => {}
+            // pure recursion over sub-expressions
+            Expr::Seq(exprs) | Expr::Tuple(exprs) => {
+                exprs.iter().for_each(|v| v.collect_vars(vars))
+            }
+            Expr::Record(fields) => fields.iter().for_each(|(_, v)| v.collect_vars(vars)),
+            // single sub-expression, simple recursion
+            Expr::AsU8(expr)
+            | Expr::AsU16(expr)
+            | Expr::AsU32(expr)
+            | Expr::AsU64(expr)
+            | Expr::AsChar(expr)
+            | Expr::U16Be(expr)
+            | Expr::U16Le(expr)
+            | Expr::U32Be(expr)
+            | Expr::U32Le(expr)
+            | Expr::U64Be(expr)
+            | Expr::U64Le(expr)
+            | Expr::SeqLength(expr)
+            | Expr::Unary(_, expr)
+            | Expr::Variant(_, expr)
+            | Expr::RecordProj(expr, _)
+            | Expr::TupleProj(expr, _)
+            | Expr::LiftOption(Some(expr)) => expr.collect_vars(vars),
+            Expr::Numeric(expr) => NumExpr::collect_vars(&expr, vars),
+
+            // left-and-right simple recursion
+            Expr::FlatMap(lhs, rhs)
+            | Expr::IntRel(_, lhs, rhs)
+            | Expr::Arith(_, lhs, rhs)
+            | Expr::Dup(lhs, rhs)
+            | Expr::EnumFromTo(lhs, rhs)
+            | Expr::Append(lhs, rhs) => {
+                lhs.collect_vars(vars);
+                rhs.collect_vars(vars);
+            }
+            Expr::SubSeqInflate(seq, start, length) | Expr::SubSeq(seq, start, length) => {
+                seq.collect_vars(vars);
+                start.collect_vars(vars);
+                length.collect_vars(vars);
+            }
+            Expr::SeqIx(seq, index) => {
+                seq.collect_vars(vars);
+                index.collect_vars(vars);
+            }
+            Expr::LeftFold(lambda, init, _, seq) | Expr::FlatMapAccum(lambda, init, _, seq) => {
+                lambda.collect_vars(vars);
+                init.collect_vars(vars);
+                seq.collect_vars(vars);
+            }
+            Expr::FlatMapList(lambda, _, seq) => {
+                lambda.collect_vars(vars);
+                seq.collect_vars(vars);
+            }
+            Expr::FindByKey(_, f_key, query, seq) => {
+                f_key.collect_vars(vars);
+                query.collect_vars(vars);
+                seq.collect_vars(vars);
+            }
+        }
+    }
 
     /// Returns `true` if the evaluation of `self` contains any references to an external variable with a given identifier
     /// of `name`. This occurs when the expression contains `Expr::Var(name)` that it does not itself provide a local binding for
@@ -735,7 +844,10 @@ impl Expr {
             Expr::LiftOption(opt_x) => opt_x.as_ref().is_some_and(|x| x.is_shadowed_by(name)),
         }
     }
+}
 
+// SECTION - bounds on natural `Expr`
+impl Expr {
     /// Conservative bounds for unsigned numeric expressions
     pub(crate) fn bounds(&self) -> Bounds {
         match self {
@@ -791,6 +903,7 @@ impl Expr {
         }
     }
 }
+// !SECTION
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize)]
 pub enum ViewExpr {
@@ -853,5 +966,33 @@ impl ViewExpr {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::helper::*;
+
+    #[test]
+    fn expr_all_vars_finds_unused_binders() {
+        fn must_have<const N: usize>(expr: &Expr, idents: [&'static str; N]) {
+            for ident in idents {
+                assert!(expr.all_vars().contains(&Label::Borrowed(ident)))
+            }
+        }
+        let l = lambda("x", Expr::Bool(true));
+        let m = expr_match(
+            var("s"),
+            [(Pattern::Binding(Label::Borrowed("p")), Expr::Bool(true))],
+        );
+        let d = expr_destruct(
+            var("s"),
+            Pattern::Binding(Label::Borrowed("p")),
+            Expr::Bool(true),
+        );
+        must_have(&l, ["x"]);
+        must_have(&m, ["s", "p"]);
+        must_have(&d, ["s", "p"]);
     }
 }
