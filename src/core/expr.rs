@@ -791,18 +791,8 @@ impl Expr {
             Expr::Numeric(num_tree) => num_tree.iter_vars().any(|v| v == name),
             Expr::Tuple(ts) => ts.iter().any(|x| x.is_shadowed_by(name)),
             Expr::TupleProj(tup, _) => tup.is_shadowed_by(name),
-            Expr::Record(fs) => {
-                for (fname, fld) in fs.iter() {
-                    if fld.is_shadowed_by(name) {
-                        // NOTE - the first field-expr that is shadowed by `name` wins
-                        return true;
-                    } else if fname == name {
-                        // NOTE - if a field-name matches `name` exactly, then it itself will shadow any binding of `name` external to the record
-                        return false;
-                    }
-                }
-                false
-            }
+            // NOTE - field labels are not bindings, so they do not hide `name` from later fields
+            Expr::Record(fs) => fs.iter().any(|(_, fld)| fld.is_shadowed_by(name)),
             Expr::RecordProj(rec, _) => rec.is_shadowed_by(name),
             Expr::Variant(_, inner) => inner.is_shadowed_by(name),
             Expr::Seq(elts) => elts.iter().any(|x| x.is_shadowed_by(name)),
@@ -1067,10 +1057,10 @@ mod tests {
                 Expr::Tuple(vec![var("a"), var("b"), var("c")]),
                 vec!["a", "b", "c"],
             ),
-            // labels are the same as the variables, so this says nothing about whether labels are reported
+            // labels are not variables, and do not bind anything
             (
-                Expr::Record(vec![("a".into(), var("a")), ("b".into(), var("b"))]),
-                vec!["a", "b"],
+                Expr::Record(vec![("a".into(), var("x")), ("b".into(), var("y"))]),
+                vec!["x", "y"],
             ),
             // embedded lambdas
             (
@@ -1192,5 +1182,14 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The labels of an `Expr::Record` are not in scope for its fields, so an earlier label does not
+    /// hide a reference made by a later field.
+    #[test]
+    fn expr_record_labels_do_not_bind() {
+        let rec = Expr::Record(vec![("a".into(), Expr::U8(1)), ("b".into(), var("a"))]);
+        assert!(rec.is_shadowed_by("a"));
+        assert!(!rec.is_shadowed_by("b"));
     }
 }

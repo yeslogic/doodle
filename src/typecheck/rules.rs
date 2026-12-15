@@ -55,12 +55,9 @@ impl TypeChecker {
             Expr::Record(fs) => {
                 let newvar = self.get_new_uvar();
                 let mut fields = Vec::with_capacity(fs.len());
-                let mut child = UMultiScope::with_capacity(scope, fs.len());
+                // NOTE - field labels are not bindings, so each field is inferred in the enclosing scope
                 for (lbl, f) in fs {
-                    let scope = UScope::Multi(&child);
-                    let f_var = self.infer_var_expr(f, &scope)?;
-                    child.push(lbl.clone(), f_var);
-                    fields.push((lbl.clone(), f_var.into()));
+                    fields.push((lbl.clone(), self.infer_utype_expr(f, scope)?));
                 }
                 self.unify_var_utype(newvar, Rc::new(UType::Record(fields)))?;
                 newvar
