@@ -50,7 +50,7 @@ path = "tests/recursion/mod.rs"
 test = true
 
 [features]
-default = []
+default = ["underscore_as_pattern_wildcard"]
 alt = []
 format_enforce = []
 __unify_mixed_to_int = []
@@ -60,6 +60,8 @@ tc_seq_length_polymorphic = []
 # Presently has no effect on output: such patterns (variants of inline `LocalDef` type) are not yet
 # lowerable by `embed_pattern`.
 embed_destructure_always_fallback = []
+# Autoconverts a pattern-binding of "_" to a wildcard pattern
+underscore_as_pattern_wildcard = []
 
 [[bin]]
 name = "doodle"

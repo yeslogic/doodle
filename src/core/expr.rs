@@ -272,6 +272,10 @@ impl Expr {
     // FIXME: is this still an inherent method, or should we have a UD -> TC phase and use get_type_info instead?
     pub(crate) fn infer_type(&self, scope: &TypeScope<'_, ValueType>) -> AResult<ValueType> {
         match self {
+            // `_` never binds in generated Rust, so reading it back must be rejected even when it is in scope
+            Expr::Var(name) if name == "_" => {
+                Err(anyhow!("`_` cannot be used as a variable reference"))
+            }
             Expr::Var(name) => match scope.get_type_by_name(name) {
                 ValueKind::Value(t) => Ok(scope.unfold(t.clone())),
                 ValueKind::View => Err(anyhow!(
@@ -286,7 +290,12 @@ impl Expr {
             Expr::U16(_n) => Ok(ValueType::U16),
             Expr::U32(_n) => Ok(ValueType::U32),
             Expr::U64(_n) => Ok(ValueType::U64),
-            Expr::Numeric(n_tree) => n_tree.infer_type(scope),
+            Expr::Numeric(n_tree) => {
+                if n_tree.iter_vars().any(|v| v == "_") {
+                    return Err(anyhow!("`_` cannot be used as a variable reference"));
+                }
+                n_tree.infer_type(scope)
+            }
             Expr::Tuple(exprs) => {
                 let mut ts = Vec::new();
                 for expr in exprs {
@@ -1192,5 +1201,76 @@ mod tests {
         let rec = Expr::Record(vec![("a".into(), Expr::U8(1)), ("b".into(), var("a"))]);
         assert!(rec.contains_free_var("a"));
         assert!(!rec.contains_free_var("b"));
+    }
+
+    mod underscore_var {
+        use super::*;
+        use crate::{Format, FormatModule, FormatRef};
+
+        /// A format that binds `_` and then reads it back with `reference`.
+        fn reads_bound_underscore(reference: Expr) -> Format {
+            chain(u8(), "_", compute(reference))
+        }
+
+        #[test]
+        #[should_panic(expected = "`_` cannot be used as a variable reference")]
+        fn rejected_when_bound_by_format() {
+            let mut module = FormatModule::new();
+            module.define_format("test.underscore", reads_bound_underscore(var("_")));
+        }
+
+        #[test]
+        #[should_panic(expected = "`_` cannot be used as a variable reference")]
+        fn rejected_when_bound_by_lambda() {
+            let mut module = FormatModule::new();
+            let f = Expr::FlatMap(
+                Box::new(lambda("_", Expr::Seq(vec![var("_")]))),
+                Box::new(Expr::Seq(vec![Expr::U8(0)])),
+            );
+            module.define_format("test.underscore", compute(f));
+        }
+
+        #[test]
+        #[should_panic(expected = "`_` cannot be used as a variable reference")]
+        fn rejected_in_numeric_expr() {
+            let mut module = FormatModule::new();
+            let num = Expr::Numeric(Box::new(NumExpr::NumVar(Label::Borrowed("_"))));
+            module.define_format("test.underscore", reads_bound_underscore(num));
+        }
+
+        #[test]
+        #[should_panic(expected = "`_` cannot be used as a variable reference")]
+        fn rejected_under_phantom() {
+            let mut module = FormatModule::new();
+            module.define_format_phantom_rec(
+                "test.underscore",
+                |phantom| phantom,
+                |_self_ref| reads_bound_underscore(var("_")),
+            );
+        }
+
+        #[test]
+        #[should_panic(expected = "`_` cannot be used as a variable reference")]
+        fn rejected_in_batch_member() {
+            let mut module = FormatModule::new();
+            module.define_batch_with(
+                ["test.underscore"],
+                [Box::new(|_refs: &[FormatRef; 1]| {
+                    reads_bound_underscore(var("_"))
+                })],
+            );
+        }
+
+        /// Binding `_` without reading it back is the established idiom for an unused binder.
+        #[test]
+        fn unused_underscore_binders_are_accepted() {
+            let mut module = FormatModule::new();
+            module.define_format("test.chain", chain(u8(), "_", compute(Expr::U8(0))));
+            let f = Expr::FlatMap(
+                Box::new(lambda("_", Expr::Seq(vec![Expr::U8(1)]))),
+                Box::new(Expr::Seq(vec![Expr::U8(0)])),
+            );
+            module.define_format("test.lambda", compute(f));
+        }
     }
 }

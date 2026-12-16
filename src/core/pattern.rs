@@ -81,8 +81,22 @@ impl Pattern {
         Pattern::Variant(label.into(), value.into())
     }
 
-    pub fn binding(name: impl IntoLabel) -> Pattern {
-        Pattern::Binding(name.into())
+    /// Constructs a [`Pattern`] represnting a named capture with identifier `name`.
+    ///
+    #[cfg_attr(
+        feature = "underscore_as_pattern_wildcard",
+        doc = r#"Special-cases a name of `"_"` to emit [`Pattern::Wildcard`] instead of an identifier-binding."#
+    )]
+    pub fn binding<Name>(name: Name) -> Pattern
+    where
+        Name: IntoLabel + AsRef<str>,
+    {
+        #[cfg(feature = "underscore_as_pattern_wildcard")]
+        if name.as_ref() == "_" {
+            return Pattern::Wildcard;
+        }
+        let name = name.into();
+        Pattern::Binding(name)
     }
 
     /// The variables bound by `self`, in order.
