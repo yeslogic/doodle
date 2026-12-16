@@ -18,8 +18,38 @@ pub enum Pattern {
     U16(u16),
     U32(u32),
     U64(u64),
+    /// Contiguous value-ranges over unsigned integer types.
+    ///
+    /// The actual value-type of the pattern is inferred from context. A minimum is always required,
+    /// but a maximum value may be implicit from this type.
+    ///
+    /// # Note
+    ///
+    /// Only works for unsigned-int expression-types. For signed-int expression-types, use [`Pattern::ZRange`]
+    /// instead.
     Int(Bounds),
+    /// Constant numeric value of arbitrary size and sign, for matching against any numeric type.
+    ///
+    /// Primarily useful for matching signed-integer types, as negative values cannot be expressed
+    /// with any other variant (though [`Pattern::ZConst`] can be used for value-ranges that include negative
+    /// values).
+    ///
+    /// # Note
+    ///
+    /// Unlike fixed-type patterns (e.g. `U8`), this pattern constructor can accidentally overflow/underflow
+    /// the range of the value-type the pattern is applied to, so it should be avoided when there is such
+    /// an alternative.
     ZConst(#[serde(serialize_with = "crate::numeric::core::ser_bigint")] BigInt),
+    /// Analogue of [`Pattern::Int`] that covers closed ranges over arbitrary-precision integers.
+    ///
+    /// Primarily used as a replacement for `Pattern::Int` when dealing with signed-int value-types,
+    /// which would not otherwise be supported.
+    ///
+    /// # Note
+    ///
+    /// On account of the larger memory-footprint, more expensive clones, and the elevated risk of
+    /// overflow/underflow, this variant should only be used when [`Pattern::Int`] is ineligible
+    /// (namely, when applying to expressions with signed-integer value-types).
     ZRange(NumBounds),
     Char(char),
     Tuple(Vec<Pattern>),
@@ -47,9 +77,13 @@ fn bounds_cover_base(bounds: &Bounds, b: BaseType) -> bool {
 impl Pattern {
     pub const UNIT: Pattern = Pattern::Tuple(Vec::new());
 
-    /// Helper for constructing a pattern that matches against a literal integer value, regardless of
-    /// the type being matched against. This supports both positive and negative values of signed and unsigned
-    /// integer types.
+    /// Helper for [`Pattern::ZConst`] over polymorphic integer literals.
+    ///
+    /// Can be used to constructing a pattern that matches against a literal integer value, regardless of
+    /// the type being matched against. The type `N` is erased and does not need to agree with the
+    /// `ValueType` of the match.
+    ///
+    /// This supports both positive and negative values of signed and unsigned integer types.
     ///
     /// # Notes
     ///
@@ -57,7 +91,6 @@ impl Pattern {
     /// and may lead to errors if the given `n` is not representable in that type.
     ///
     /// For exampe, `Pattern::z_const(-1)` will match against `ValueType::Int` but will not match against `ValueType::U8`.
-    ///
     pub fn z_const<N>(n: N) -> Pattern
     where
         BigInt: From<N>,
@@ -65,10 +98,14 @@ impl Pattern {
         Pattern::ZConst(BigInt::from(n))
     }
 
+    ///
     pub fn z_range<N>(min: N, max: N) -> Pattern
     where
         BigInt: From<N>,
     {
+        let min = BigInt::from(min);
+        let max = BigInt::from(max);
+        assert!(min <= max, "invalid range: {min}..{max}");
         Pattern::ZRange(NumBounds::new(min.into(), max.into()))
     }
 
