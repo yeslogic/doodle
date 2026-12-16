@@ -772,38 +772,39 @@ impl Expr {
     /// Returns `true` if the evaluation of `self` contains any references to an external variable with a given identifier
     /// of `name`. This occurs when the expression contains `Expr::Var(name)` that it does not itself provide a local binding for
     /// (e.g. via a capture in a pattern-match or lambda head).
-    pub fn is_shadowed_by(&self, name: &str) -> bool {
+    pub fn contains_free_var(&self, name: &str) -> bool {
         match self {
             Expr::Var(vname) => vname == name,
             Expr::Lambda(head_var, body) => {
                 if head_var == name {
                     false
                 } else {
-                    body.is_shadowed_by(name)
+                    body.contains_free_var(name)
                 }
             }
             Expr::Arith(_, x, y) | Expr::IntRel(_, x, y) | Expr::Append(x, y) => {
-                x.is_shadowed_by(name) || y.is_shadowed_by(name)
+                x.contains_free_var(name) || y.contains_free_var(name)
             }
-            Expr::Unary(_, x) => x.is_shadowed_by(name),
-            Expr::Dup(x, y) => x.is_shadowed_by(name) || y.is_shadowed_by(name),
+            Expr::Unary(_, x) => x.contains_free_var(name),
+            Expr::Dup(x, y) => x.contains_free_var(name) || y.contains_free_var(name),
             Expr::Bool(_) | Expr::U8(_) | Expr::U16(_) | Expr::U32(_) | Expr::U64(_) => false,
             Expr::Numeric(num_tree) => num_tree.iter_vars().any(|v| v == name),
-            Expr::Tuple(ts) => ts.iter().any(|x| x.is_shadowed_by(name)),
-            Expr::TupleProj(tup, _) => tup.is_shadowed_by(name),
+            Expr::Tuple(ts) => ts.iter().any(|x| x.contains_free_var(name)),
+            Expr::TupleProj(tup, _) => tup.contains_free_var(name),
             // NOTE - field labels are not bindings, so they do not hide `name` from later fields
-            Expr::Record(fs) => fs.iter().any(|(_, fld)| fld.is_shadowed_by(name)),
-            Expr::RecordProj(rec, _) => rec.is_shadowed_by(name),
-            Expr::Variant(_, inner) => inner.is_shadowed_by(name),
-            Expr::Seq(elts) => elts.iter().any(|x| x.is_shadowed_by(name)),
+            Expr::Record(fs) => fs.iter().any(|(_, fld)| fld.contains_free_var(name)),
+            Expr::RecordProj(rec, _) => rec.contains_free_var(name),
+            Expr::Variant(_, inner) => inner.contains_free_var(name),
+            Expr::Seq(elts) => elts.iter().any(|x| x.contains_free_var(name)),
             Expr::Match(head, arms) => {
-                head.is_shadowed_by(name)
+                head.contains_free_var(name)
                     || arms
                         .iter()
-                        .any(|(pat, x)| !pat.shadows(name) && x.is_shadowed_by(name))
+                        .any(|(pat, x)| !pat.binds_var(name) && x.contains_free_var(name))
             }
             Expr::Destructure(head, pattern, body) => {
-                head.is_shadowed_by(name) || (!pattern.shadows(name) && body.is_shadowed_by(name))
+                head.contains_free_var(name)
+                    || (!pattern.binds_var(name) && body.contains_free_var(name))
             }
             Expr::AsU8(x)
             | Expr::AsU16(x)
@@ -816,22 +817,22 @@ impl Expr {
             | Expr::U32Le(x)
             | Expr::U64Be(x)
             | Expr::U64Le(x)
-            | Expr::SeqLength(x) => x.is_shadowed_by(name),
-            Expr::EnumFromTo(s, e) => s.is_shadowed_by(name) || e.is_shadowed_by(name),
+            | Expr::SeqLength(x) => x.contains_free_var(name),
+            Expr::EnumFromTo(s, e) => s.contains_free_var(name) || e.contains_free_var(name),
             Expr::SubSeq(x, s, l) | Expr::SubSeqInflate(x, s, l) => {
-                x.is_shadowed_by(name) || s.is_shadowed_by(name) || l.is_shadowed_by(name)
+                x.contains_free_var(name) || s.contains_free_var(name) || l.contains_free_var(name)
             }
-            Expr::SeqIx(x, i) => x.is_shadowed_by(name) || i.is_shadowed_by(name),
+            Expr::SeqIx(x, i) => x.contains_free_var(name) || i.contains_free_var(name),
             Expr::FlatMap(f, x) | Expr::FlatMapList(f, _, x) => {
-                f.is_shadowed_by(name) || x.is_shadowed_by(name)
+                f.contains_free_var(name) || x.contains_free_var(name)
             }
             Expr::FlatMapAccum(f, z, _, x) | Expr::LeftFold(f, z, _, x) => {
-                f.is_shadowed_by(name) || z.is_shadowed_by(name) || x.is_shadowed_by(name)
+                f.contains_free_var(name) || z.contains_free_var(name) || x.contains_free_var(name)
             }
             Expr::FindByKey(_, k, v, s) => {
-                k.is_shadowed_by(name) || v.is_shadowed_by(name) || s.is_shadowed_by(name)
+                k.contains_free_var(name) || v.contains_free_var(name) || s.contains_free_var(name)
             }
-            Expr::LiftOption(opt_x) => opt_x.as_ref().is_some_and(|x| x.is_shadowed_by(name)),
+            Expr::LiftOption(opt_x) => opt_x.as_ref().is_some_and(|x| x.contains_free_var(name)),
         }
     }
 }
@@ -1165,10 +1166,10 @@ mod tests {
         assert_eq!(both.all_vars(), names(&["x"]));
     }
 
-    /// Any name that `is_shadowed_by` reacts to must be reported by `all_vars`. The converse does not
+    /// Any name for which `contains_free_var` holds must be reported by `all_vars`. The converse does not
     /// hold, as `all_vars` also reports bound names.
     #[test]
-    fn expr_all_vars_covers_is_shadowed_by() {
+    fn expr_all_vars_covers_free_vars() {
         let cases = all_vars_cases();
         let universe: HashSet<&'static str> =
             cases.iter().flat_map(|(_, vars)| vars.clone()).collect();
@@ -1177,7 +1178,7 @@ mod tests {
             let vars = expr.all_vars();
             for name in &universe {
                 assert!(
-                    !expr.is_shadowed_by(name) || vars.contains(*name),
+                    !expr.contains_free_var(name) || vars.contains(*name),
                     "`{name}` is missing from all_vars of {expr:?}"
                 );
             }
@@ -1189,7 +1190,7 @@ mod tests {
     #[test]
     fn expr_record_labels_do_not_bind() {
         let rec = Expr::Record(vec![("a".into(), Expr::U8(1)), ("b".into(), var("a"))]);
-        assert!(rec.is_shadowed_by("a"));
-        assert!(!rec.is_shadowed_by("b"));
+        assert!(rec.contains_free_var("a"));
+        assert!(!rec.contains_free_var("b"));
     }
 }

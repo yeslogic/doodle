@@ -344,8 +344,8 @@ impl Pattern {
         module.infer_format_ext_type(&pattern_scope, format)
     }
 
-    /// Returns `true` if the pattern shadows the given name.
-    pub(crate) fn shadows(&self, name: &str) -> bool {
+    /// Returns `true` if the pattern introduces a binding that uses the given identifier.
+    pub(crate) fn binds_var(&self, name: &str) -> bool {
         match self {
             Pattern::Binding(n) => n == name,
             Pattern::Wildcard => false,
@@ -358,10 +358,10 @@ impl Pattern {
             | Pattern::ZConst(_)
             | Pattern::ZRange(_)
             | Pattern::Char(_) => false,
-            Pattern::Tuple(ts) => ts.iter().any(|p| p.shadows(name)),
-            Pattern::Variant(_, p) => p.shadows(name),
-            Pattern::Seq(ps) => ps.iter().any(|p| p.shadows(name)),
-            Pattern::Option(opt_p) => opt_p.as_ref().is_some_and(|p| p.shadows(name)),
+            Pattern::Tuple(ts) => ts.iter().any(|p| p.binds_var(name)),
+            Pattern::Variant(_, p) => p.binds_var(name),
+            Pattern::Seq(ps) => ps.iter().any(|p| p.binds_var(name)),
+            Pattern::Option(opt_p) => opt_p.as_ref().is_some_and(|p| p.binds_var(name)),
         }
     }
 
