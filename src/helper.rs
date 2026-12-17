@@ -362,7 +362,14 @@ pub fn fmt_variant<Name: IntoLabel>(name: Name, fmt: Format) -> Format {
 }
 
 /// Helper-function for [`Pattern::Binding`] that can take `&'static str`, `String`, or `Label` parameters.
-pub fn bind<Name: IntoLabel>(name: Name) -> Pattern {
+///
+/// # Note
+///
+/// When used with `_`, will replace with [`Pattern::Wildcard`].
+pub fn bind<Name>(name: Name) -> Pattern
+where
+    Name: IntoLabel + AsRef<str>,
+{
     Pattern::binding(name)
 }
 

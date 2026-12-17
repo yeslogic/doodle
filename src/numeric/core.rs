@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::marker::PhantomData;
 use std::{borrow::Cow, cmp::Ordering};
 
@@ -1100,6 +1101,21 @@ impl Expr {
                 crate::ValueKind::Value(vt) => Ok(vt.clone()),
                 crate::ValueKind::Format(_) => Err(anyhow!("variable {} is a format", name)),
             },
+        }
+    }
+
+    // Helper for [`crate::Expr::collect_vars`](crate::Expr::collect_vars)
+    pub(crate) fn collect_vars(&self, vars: &mut HashSet<Cow<'static, str>>) {
+        match self {
+            Expr::NumVar(label) => {
+                vars.insert(label.clone());
+            }
+            Self::Const(_) => {}
+            Self::BinOp(_, lhs, rhs) => {
+                lhs.collect_vars(vars);
+                rhs.collect_vars(vars)
+            }
+            Self::UnaryOp(_, inner) | Self::Cast(_, inner) => inner.collect_vars(vars),
         }
     }
 }

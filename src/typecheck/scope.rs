@@ -39,13 +39,6 @@ impl<'a> UMultiScope<'a> {
         }
     }
 
-    pub fn with_capacity(parent: &'a UScope<'a>, capacity: usize) -> Self {
-        Self {
-            parent,
-            entries: Vec::with_capacity(capacity),
-        }
-    }
-
     pub fn push(&mut self, name: Label, v: UVar) {
         self.entries.push((name, v));
     }

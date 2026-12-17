@@ -1,7 +1,7 @@
 use anyhow::{Result as AResult, anyhow};
 use serde::Serialize;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 
 use crate::bounds::Bounds;
@@ -267,10 +267,15 @@ pub(crate) fn seq_elem_or_any(t: ValueType) -> Option<ValueType> {
 }
 // !SECTION
 
+// SECTION - `Expr` type inference
 impl Expr {
     // FIXME: is this still an inherent method, or should we have a UD -> TC phase and use get_type_info instead?
     pub(crate) fn infer_type(&self, scope: &TypeScope<'_, ValueType>) -> AResult<ValueType> {
         match self {
+            // `_` never binds in generated Rust, so reading it back must be rejected even when it is in scope
+            Expr::Var(name) if name == "_" => {
+                Err(anyhow!("`_` cannot be used as a variable reference"))
+            }
             Expr::Var(name) => match scope.get_type_by_name(name) {
                 ValueKind::Value(t) => Ok(scope.unfold(t.clone())),
                 ValueKind::View => Err(anyhow!(
@@ -285,7 +290,12 @@ impl Expr {
             Expr::U16(_n) => Ok(ValueType::U16),
             Expr::U32(_n) => Ok(ValueType::U32),
             Expr::U64(_n) => Ok(ValueType::U64),
-            Expr::Numeric(n_tree) => n_tree.infer_type(scope),
+            Expr::Numeric(n_tree) => {
+                if n_tree.iter_vars().any(|v| v == "_") {
+                    return Err(anyhow!("`_` cannot be used as a variable reference"));
+                }
+                n_tree.infer_type(scope)
+            }
             Expr::Tuple(exprs) => {
                 let mut ts = Vec::new();
                 for expr in exprs {
@@ -659,52 +669,151 @@ impl Expr {
             }
         }
     }
+}
+// !SECTION
+
+// SECTION - `Expr`-tree variable detection
+impl Expr {
+    /// Returns a set of all variable identifiers that occur in `self`, whether free or bound,
+    /// and whether they occur as a reference (`Expr::Var`) or a binding (e.g., in a lambda head).
+    ///
+    /// Each variable identifier is only reported once, whether it occurs once
+    /// or multiple times in the expression tree.
+    pub fn all_vars(&self) -> HashSet<Label> {
+        let mut vars = HashSet::new();
+        self.collect_vars(&mut vars);
+        vars
+    }
+
+    /// Appends all variable identifiers that occur in `self` to the given `vars` set, whether free or bound,,
+    /// and whether they occur as a reference (`Expr::Var`) or a binding (e.g., in a lambda head).
+    fn collect_vars(&self, vars: &mut HashSet<Label>) {
+        match self {
+            // base case - this is the main node that appends to `vars`, everything else either recurses or does nothing
+            Expr::Var(ident) => {
+                vars.insert(ident.clone());
+            }
+            // special cases - lambdas, matching, and destructuring can all bind variables, so we add them to `vars`, but otherwise recurse into the body
+            Expr::Lambda(head_var, expr) => {
+                vars.insert(head_var.clone());
+                expr.collect_vars(vars);
+            }
+            Expr::Match(expr, branches) => {
+                expr.collect_vars(vars);
+                branches.iter().for_each(|(pat, body)| {
+                    pat.collect_vars(vars);
+                    body.collect_vars(vars);
+                });
+            }
+            Expr::Destructure(lhs, pat, rhs) => {
+                lhs.collect_vars(vars);
+                pat.collect_vars(vars);
+                rhs.collect_vars(vars);
+            }
+            // leaf nodes that cannot contain any variables
+            Expr::Bool(_)
+            | Expr::U8(_)
+            | Expr::U16(_)
+            | Expr::U32(_)
+            | Expr::U64(_)
+            | Expr::LiftOption(None) => {}
+            // pure recursion over sub-expressions
+            Expr::Seq(exprs) | Expr::Tuple(exprs) => {
+                exprs.iter().for_each(|v| v.collect_vars(vars))
+            }
+            Expr::Record(fields) => fields.iter().for_each(|(_, v)| v.collect_vars(vars)),
+            // single sub-expression, simple recursion
+            Expr::AsU8(expr)
+            | Expr::AsU16(expr)
+            | Expr::AsU32(expr)
+            | Expr::AsU64(expr)
+            | Expr::AsChar(expr)
+            | Expr::U16Be(expr)
+            | Expr::U16Le(expr)
+            | Expr::U32Be(expr)
+            | Expr::U32Le(expr)
+            | Expr::U64Be(expr)
+            | Expr::U64Le(expr)
+            | Expr::SeqLength(expr)
+            | Expr::Unary(_, expr)
+            | Expr::Variant(_, expr)
+            | Expr::RecordProj(expr, _)
+            | Expr::TupleProj(expr, _)
+            | Expr::LiftOption(Some(expr)) => expr.collect_vars(vars),
+            Expr::Numeric(expr) => NumExpr::collect_vars(&expr, vars),
+
+            // left-and-right simple recursion
+            Expr::FlatMap(lhs, rhs)
+            | Expr::IntRel(_, lhs, rhs)
+            | Expr::Arith(_, lhs, rhs)
+            | Expr::Dup(lhs, rhs)
+            | Expr::EnumFromTo(lhs, rhs)
+            | Expr::Append(lhs, rhs) => {
+                lhs.collect_vars(vars);
+                rhs.collect_vars(vars);
+            }
+            Expr::SubSeqInflate(seq, start, length) | Expr::SubSeq(seq, start, length) => {
+                seq.collect_vars(vars);
+                start.collect_vars(vars);
+                length.collect_vars(vars);
+            }
+            Expr::SeqIx(seq, index) => {
+                seq.collect_vars(vars);
+                index.collect_vars(vars);
+            }
+            Expr::LeftFold(lambda, init, _, seq) | Expr::FlatMapAccum(lambda, init, _, seq) => {
+                lambda.collect_vars(vars);
+                init.collect_vars(vars);
+                seq.collect_vars(vars);
+            }
+            Expr::FlatMapList(lambda, _, seq) => {
+                lambda.collect_vars(vars);
+                seq.collect_vars(vars);
+            }
+            Expr::FindByKey(_, f_key, query, seq) => {
+                f_key.collect_vars(vars);
+                query.collect_vars(vars);
+                seq.collect_vars(vars);
+            }
+        }
+    }
 
     /// Returns `true` if the evaluation of `self` contains any references to an external variable with a given identifier
     /// of `name`. This occurs when the expression contains `Expr::Var(name)` that it does not itself provide a local binding for
     /// (e.g. via a capture in a pattern-match or lambda head).
-    pub fn is_shadowed_by(&self, name: &str) -> bool {
+    pub fn contains_free_var(&self, name: &str) -> bool {
         match self {
             Expr::Var(vname) => vname == name,
             Expr::Lambda(head_var, body) => {
                 if head_var == name {
                     false
                 } else {
-                    body.is_shadowed_by(name)
+                    body.contains_free_var(name)
                 }
             }
             Expr::Arith(_, x, y) | Expr::IntRel(_, x, y) | Expr::Append(x, y) => {
-                x.is_shadowed_by(name) || y.is_shadowed_by(name)
+                x.contains_free_var(name) || y.contains_free_var(name)
             }
-            Expr::Unary(_, x) => x.is_shadowed_by(name),
-            Expr::Dup(x, y) => x.is_shadowed_by(name) || y.is_shadowed_by(name),
+            Expr::Unary(_, x) => x.contains_free_var(name),
+            Expr::Dup(x, y) => x.contains_free_var(name) || y.contains_free_var(name),
             Expr::Bool(_) | Expr::U8(_) | Expr::U16(_) | Expr::U32(_) | Expr::U64(_) => false,
             Expr::Numeric(num_tree) => num_tree.iter_vars().any(|v| v == name),
-            Expr::Tuple(ts) => ts.iter().any(|x| x.is_shadowed_by(name)),
-            Expr::TupleProj(tup, _) => tup.is_shadowed_by(name),
-            Expr::Record(fs) => {
-                for (fname, fld) in fs.iter() {
-                    if fld.is_shadowed_by(name) {
-                        // NOTE - the first field-expr that is shadowed by `name` wins
-                        return true;
-                    } else if fname == name {
-                        // NOTE - if a field-name matches `name` exactly, then it itself will shadow any binding of `name` external to the record
-                        return false;
-                    }
-                }
-                false
-            }
-            Expr::RecordProj(rec, _) => rec.is_shadowed_by(name),
-            Expr::Variant(_, inner) => inner.is_shadowed_by(name),
-            Expr::Seq(elts) => elts.iter().any(|x| x.is_shadowed_by(name)),
+            Expr::Tuple(ts) => ts.iter().any(|x| x.contains_free_var(name)),
+            Expr::TupleProj(tup, _) => tup.contains_free_var(name),
+            // NOTE - field labels are not bindings, so they do not hide `name` from later fields
+            Expr::Record(fs) => fs.iter().any(|(_, fld)| fld.contains_free_var(name)),
+            Expr::RecordProj(rec, _) => rec.contains_free_var(name),
+            Expr::Variant(_, inner) => inner.contains_free_var(name),
+            Expr::Seq(elts) => elts.iter().any(|x| x.contains_free_var(name)),
             Expr::Match(head, arms) => {
-                head.is_shadowed_by(name)
+                head.contains_free_var(name)
                     || arms
                         .iter()
-                        .any(|(pat, x)| !pat.shadows(name) && x.is_shadowed_by(name))
+                        .any(|(pat, x)| !pat.binds_var(name) && x.contains_free_var(name))
             }
             Expr::Destructure(head, pattern, body) => {
-                head.is_shadowed_by(name) || (!pattern.shadows(name) && body.is_shadowed_by(name))
+                head.contains_free_var(name)
+                    || (!pattern.binds_var(name) && body.contains_free_var(name))
             }
             Expr::AsU8(x)
             | Expr::AsU16(x)
@@ -717,25 +826,28 @@ impl Expr {
             | Expr::U32Le(x)
             | Expr::U64Be(x)
             | Expr::U64Le(x)
-            | Expr::SeqLength(x) => x.is_shadowed_by(name),
-            Expr::EnumFromTo(s, e) => s.is_shadowed_by(name) || e.is_shadowed_by(name),
+            | Expr::SeqLength(x) => x.contains_free_var(name),
+            Expr::EnumFromTo(s, e) => s.contains_free_var(name) || e.contains_free_var(name),
             Expr::SubSeq(x, s, l) | Expr::SubSeqInflate(x, s, l) => {
-                x.is_shadowed_by(name) || s.is_shadowed_by(name) || l.is_shadowed_by(name)
+                x.contains_free_var(name) || s.contains_free_var(name) || l.contains_free_var(name)
             }
-            Expr::SeqIx(x, i) => x.is_shadowed_by(name) || i.is_shadowed_by(name),
+            Expr::SeqIx(x, i) => x.contains_free_var(name) || i.contains_free_var(name),
             Expr::FlatMap(f, x) | Expr::FlatMapList(f, _, x) => {
-                f.is_shadowed_by(name) || x.is_shadowed_by(name)
+                f.contains_free_var(name) || x.contains_free_var(name)
             }
             Expr::FlatMapAccum(f, z, _, x) | Expr::LeftFold(f, z, _, x) => {
-                f.is_shadowed_by(name) || z.is_shadowed_by(name) || x.is_shadowed_by(name)
+                f.contains_free_var(name) || z.contains_free_var(name) || x.contains_free_var(name)
             }
             Expr::FindByKey(_, k, v, s) => {
-                k.is_shadowed_by(name) || v.is_shadowed_by(name) || s.is_shadowed_by(name)
+                k.contains_free_var(name) || v.contains_free_var(name) || s.contains_free_var(name)
             }
-            Expr::LiftOption(opt_x) => opt_x.as_ref().is_some_and(|x| x.is_shadowed_by(name)),
+            Expr::LiftOption(opt_x) => opt_x.as_ref().is_some_and(|x| x.contains_free_var(name)),
         }
     }
+}
 
+// SECTION - bounds on natural `Expr`
+impl Expr {
     /// Conservative bounds for unsigned numeric expressions
     pub(crate) fn bounds(&self) -> Bounds {
         match self {
@@ -791,6 +903,7 @@ impl Expr {
         }
     }
 }
+// !SECTION
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize)]
 pub enum ViewExpr {
@@ -852,6 +965,312 @@ impl ViewExpr {
                     ))
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::helper::*;
+    use crate::numeric::core::{
+        BasicBinOp, BasicUnaryOp, BinOp as NumBinOp, CastOp, MachineRep, UnaryOp as NumUnaryOp,
+    };
+
+    #[test]
+    fn expr_all_vars_finds_unused_binders() {
+        fn must_have<const N: usize>(expr: &Expr, idents: [&'static str; N]) {
+            for ident in idents {
+                assert!(expr.all_vars().contains(&Label::Borrowed(ident)))
+            }
+        }
+        let l = lambda("x", Expr::Bool(true));
+        let m = expr_match(
+            var("s"),
+            [(Pattern::Binding(Label::Borrowed("p")), Expr::Bool(true))],
+        );
+        let d = expr_destruct(
+            var("s"),
+            Pattern::Binding(Label::Borrowed("p")),
+            Expr::Bool(true),
+        );
+        must_have(&l, ["x"]);
+        must_have(&m, ["s", "p"]);
+        must_have(&d, ["s", "p"]);
+    }
+
+    fn bind(name: &'static str) -> Pattern {
+        Pattern::Binding(Label::Borrowed(name))
+    }
+
+    fn bvar(name: &'static str) -> Box<Expr> {
+        Box::new(var(name))
+    }
+
+    fn names(idents: &[&'static str]) -> HashSet<Label> {
+        idents.iter().map(|ident| Label::Borrowed(*ident)).collect()
+    }
+
+    /// Expressions paired with the exact set of names they mention.
+    ///
+    /// Within each expression, every child position and binder has a name of its own, so that skipping
+    /// any one of them changes the result.
+    fn all_vars_cases() -> Vec<(Expr, Vec<&'static str>)> {
+        let hint = || ValueType::Any.into();
+        let num_var = |name| Box::new(NumExpr::NumVar(Label::Borrowed(name)));
+
+        vec![
+            // leaves
+            (Expr::Bool(true), vec![]),
+            (Expr::U8(0), vec![]),
+            (Expr::LiftOption(None), vec![]),
+            (var("x"), vec!["x"]),
+            // one child
+            (Expr::AsU8(bvar("x")), vec!["x"]),
+            (Expr::AsChar(bvar("x")), vec!["x"]),
+            (Expr::U16Be(bvar("x")), vec!["x"]),
+            (Expr::SeqLength(bvar("x")), vec!["x"]),
+            (Expr::Unary(UnaryOp::BoolNot, bvar("x")), vec!["x"]),
+            (Expr::TupleProj(bvar("x"), 0), vec!["x"]),
+            (Expr::LiftOption(Some(bvar("x"))), vec!["x"]),
+            // field and variant names are not variables
+            (Expr::RecordProj(bvar("x"), "field".into()), vec!["x"]),
+            (Expr::Variant("Ctor".into(), bvar("x")), vec!["x"]),
+            // two children
+            (
+                Expr::IntRel(IntRel::Eq, bvar("l"), bvar("r")),
+                vec!["l", "r"],
+            ),
+            (
+                Expr::Arith(Arith::Add, bvar("l"), bvar("r")),
+                vec!["l", "r"],
+            ),
+            (Expr::Dup(bvar("l"), bvar("r")), vec!["l", "r"]),
+            (Expr::EnumFromTo(bvar("l"), bvar("r")), vec!["l", "r"]),
+            (Expr::Append(bvar("l"), bvar("r")), vec!["l", "r"]),
+            (Expr::SeqIx(bvar("s"), bvar("i")), vec!["s", "i"]),
+            // three children
+            (
+                Expr::SubSeq(bvar("s"), bvar("i"), bvar("n")),
+                vec!["s", "i", "n"],
+            ),
+            (
+                Expr::SubSeqInflate(bvar("s"), bvar("i"), bvar("n")),
+                vec!["s", "i", "n"],
+            ),
+            // any number of children
+            (
+                Expr::Seq(vec![var("a"), var("b"), var("c")]),
+                vec!["a", "b", "c"],
+            ),
+            (
+                Expr::Tuple(vec![var("a"), var("b"), var("c")]),
+                vec!["a", "b", "c"],
+            ),
+            // labels are not variables, and do not bind anything
+            (
+                Expr::Record(vec![("a".into(), var("x")), ("b".into(), var("y"))]),
+                vec!["x", "y"],
+            ),
+            // embedded lambdas
+            (
+                Expr::FlatMap(Box::new(lambda("k", var("f"))), bvar("s")),
+                vec!["k", "f", "s"],
+            ),
+            (
+                Expr::FlatMapList(Box::new(lambda("k", var("f"))), hint(), bvar("s")),
+                vec!["k", "f", "s"],
+            ),
+            (
+                Expr::FlatMapAccum(
+                    Box::new(lambda("k", var("f"))),
+                    bvar("i"),
+                    hint(),
+                    bvar("s"),
+                ),
+                vec!["k", "f", "i", "s"],
+            ),
+            (
+                Expr::LeftFold(
+                    Box::new(lambda("k", var("f"))),
+                    bvar("i"),
+                    hint(),
+                    bvar("s"),
+                ),
+                vec!["k", "f", "i", "s"],
+            ),
+            (
+                Expr::FindByKey(
+                    KeySearch::First,
+                    Box::new(lambda("k", var("f"))),
+                    bvar("q"),
+                    bvar("s"),
+                ),
+                vec!["k", "f", "q", "s"],
+            ),
+            // pattern binders
+            (
+                expr_match(var("s"), [(bind("p"), var("a")), (bind("q"), var("b"))]),
+                vec!["s", "p", "a", "q", "b"],
+            ),
+            (
+                expr_destruct(var("s"), bind("p"), var("a")),
+                vec!["s", "p", "a"],
+            ),
+            // numeric sub-language
+            (
+                Expr::Numeric(Box::new(NumExpr::BinOp(
+                    NumBinOp::new(BasicBinOp::Add, None),
+                    num_var("l"),
+                    Box::new(NumExpr::UnaryOp(
+                        NumUnaryOp::new(BasicUnaryOp::Negate, None),
+                        num_var("r"),
+                    )),
+                ))),
+                vec!["l", "r"],
+            ),
+            (
+                Expr::Numeric(Box::new(NumExpr::Cast(
+                    CastOp::arith(MachineRep::U8),
+                    num_var("x"),
+                ))),
+                vec!["x"],
+            ),
+        ]
+    }
+
+    #[test]
+    fn expr_all_vars_visits_every_child() {
+        for (expr, expected) in all_vars_cases() {
+            assert_eq!(expr.all_vars(), names(&expected), "in {expr:?}");
+        }
+    }
+
+    #[test]
+    fn expr_all_vars_finds_nested_pattern_binders() {
+        let pat = Pattern::Tuple(vec![
+            bind("a"),
+            Pattern::Wildcard,
+            Pattern::U8(0),
+            Pattern::Option(None),
+            Pattern::Option(Some(Box::new(bind("b")))),
+            Pattern::Variant("Ctor".into(), Box::new(bind("c"))),
+            Pattern::Seq(vec![bind("d"), Pattern::Tuple(vec![bind("e")])]),
+        ]);
+        let expected = names(&["s", "a", "b", "c", "d", "e"]);
+
+        let m = expr_match(var("s"), [(pat.clone(), Expr::Bool(true))]);
+        assert_eq!(m.all_vars(), expected);
+        let d = expr_destruct(var("s"), pat, Expr::Bool(true));
+        assert_eq!(d.all_vars(), expected);
+    }
+
+    /// `x` is free in the first element and bound in the second; unlike a free-variable analysis,
+    /// `all_vars` draws no distinction between the two.
+    #[test]
+    fn expr_all_vars_ignores_scope() {
+        let bound = lambda("x", var("x"));
+        assert_eq!(bound.all_vars(), names(&["x"]));
+        let both = Expr::Tuple(vec![var("x"), bound]);
+        assert_eq!(both.all_vars(), names(&["x"]));
+    }
+
+    /// Any name for which `contains_free_var` holds must be reported by `all_vars`. The converse does not
+    /// hold, as `all_vars` also reports bound names.
+    #[test]
+    fn expr_all_vars_covers_free_vars() {
+        let cases = all_vars_cases();
+        let universe: HashSet<&'static str> =
+            cases.iter().flat_map(|(_, vars)| vars.clone()).collect();
+
+        for (expr, _) in &cases {
+            let vars = expr.all_vars();
+            for name in &universe {
+                assert!(
+                    !expr.contains_free_var(name) || vars.contains(*name),
+                    "`{name}` is missing from all_vars of {expr:?}"
+                );
+            }
+        }
+    }
+
+    /// The labels of an `Expr::Record` are not in scope for its fields, so an earlier label does not
+    /// hide a reference made by a later field.
+    #[test]
+    fn expr_record_labels_do_not_bind() {
+        let rec = Expr::Record(vec![("a".into(), Expr::U8(1)), ("b".into(), var("a"))]);
+        assert!(rec.contains_free_var("a"));
+        assert!(!rec.contains_free_var("b"));
+    }
+
+    mod underscore_var {
+        use super::*;
+        use crate::{Format, FormatModule, FormatRef};
+
+        /// A format that binds `_` and then reads it back with `reference`.
+        fn reads_bound_underscore(reference: Expr) -> Format {
+            chain(u8(), "_", compute(reference))
+        }
+
+        #[test]
+        #[should_panic(expected = "`_` cannot be used as a variable reference")]
+        fn rejected_when_bound_by_format() {
+            let mut module = FormatModule::new();
+            module.define_format("test.underscore", reads_bound_underscore(var("_")));
+        }
+
+        #[test]
+        #[should_panic(expected = "`_` cannot be used as a variable reference")]
+        fn rejected_when_bound_by_lambda() {
+            let mut module = FormatModule::new();
+            let f = Expr::FlatMap(
+                Box::new(lambda("_", Expr::Seq(vec![var("_")]))),
+                Box::new(Expr::Seq(vec![Expr::U8(0)])),
+            );
+            module.define_format("test.underscore", compute(f));
+        }
+
+        #[test]
+        #[should_panic(expected = "`_` cannot be used as a variable reference")]
+        fn rejected_in_numeric_expr() {
+            let mut module = FormatModule::new();
+            let num = Expr::Numeric(Box::new(NumExpr::NumVar(Label::Borrowed("_"))));
+            module.define_format("test.underscore", reads_bound_underscore(num));
+        }
+
+        #[test]
+        #[should_panic(expected = "`_` cannot be used as a variable reference")]
+        fn rejected_under_phantom() {
+            let mut module = FormatModule::new();
+            module.define_format_phantom_rec(
+                "test.underscore",
+                |phantom| phantom,
+                |_self_ref| reads_bound_underscore(var("_")),
+            );
+        }
+
+        #[test]
+        #[should_panic(expected = "`_` cannot be used as a variable reference")]
+        fn rejected_in_batch_member() {
+            let mut module = FormatModule::new();
+            module.define_batch_with(
+                ["test.underscore"],
+                [Box::new(|_refs: &[FormatRef; 1]| {
+                    reads_bound_underscore(var("_"))
+                })],
+            );
+        }
+
+        /// Binding `_` without reading it back is the established idiom for an unused binder.
+        #[test]
+        fn unused_underscore_binders_are_accepted() {
+            let mut module = FormatModule::new();
+            module.define_format("test.chain", chain(u8(), "_", compute(Expr::U8(0))));
+            let f = Expr::FlatMap(
+                Box::new(lambda("_", Expr::Seq(vec![Expr::U8(1)]))),
+                Box::new(Expr::Seq(vec![Expr::U8(0)])),
+            );
+            module.define_format("test.lambda", compute(f));
         }
     }
 }

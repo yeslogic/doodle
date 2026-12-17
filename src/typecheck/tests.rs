@@ -1,5 +1,5 @@
 use crate::byte_set::ByteSet;
-use crate::helper::compute;
+use crate::helper::{chain, compute, u8, u16be, var};
 use crate::{Arith, TypeHint};
 
 use super::*;
@@ -68,6 +68,40 @@ fn test_non_union_complex() -> TCResult<()> {
     let expected = AugValueType::Record(vec![
         ("number".into(), AugValueType::from(BaseType::U8)),
         ("isEven".into(), AugValueType::from(BaseType::Bool)),
+    ]);
+    assert_eq!(output, expected);
+    Ok(())
+}
+
+/// Each field of an `Expr::Record` is evaluated in the scope enclosing the record, so a field that refers
+/// to `a` means the outer `a`, even when an earlier field is labeled `a`.
+#[test]
+fn expr_record_labels_do_not_bind() -> TCResult<()> {
+    // labels and binders are crossed: field `a` holds the U8 bound to `b`, and vice versa
+    let format = chain(
+        u8(),
+        "b",
+        chain(
+            u16be(),
+            "a",
+            compute(Expr::Record(vec![
+                ("a".into(), var("b")),
+                ("b".into(), var("a")),
+            ])),
+        ),
+    );
+    let mut module = FormatModule::new();
+    module.define_format("foo", format.clone());
+
+    let mut tc = TypeChecker::new();
+    let scope = UScope::new();
+    let ut = tc.infer_utype_format(&format, Ctxt::new(&module, &scope))?;
+    let output = tc
+        .reify(ut)
+        .unwrap_or_else(|| panic!("reify returned None"));
+    let expected = AugValueType::Record(vec![
+        ("a".into(), AugValueType::from(BaseType::U8)),
+        ("b".into(), AugValueType::from(BaseType::U16)),
     ]);
     assert_eq!(output, expected);
     Ok(())
