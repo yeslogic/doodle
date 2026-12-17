@@ -186,6 +186,14 @@ impl Pattern {
                 ValueType::Base(BaseType::U8 | BaseType::U16 | BaseType::U32 | BaseType::U64)
                 | ValueType::NumericHole,
             ) => {}
+            // NOTE - a reversed range would be emitted as a range pattern that rustc rejects (E0030)
+            (Pattern::ZRange(bounds), _) if bounds.min > bounds.max => {
+                return Err(anyhow!(
+                    "invalid range pattern: {}..={} (min exceeds max)",
+                    bounds.min,
+                    bounds.max
+                ));
+            }
             (Pattern::ZConst(..) | Pattern::ZRange(..), t) if t.is_numeric() => {}
             (Pattern::Tuple(ps), ValueType::Tuple(ts)) if ps.len() == ts.len() => {
                 for (p, t) in Iterator::zip(ps.iter(), ts.iter()) {
@@ -259,6 +267,14 @@ impl Pattern {
                 ValueTypeExt::Base(BaseType::U8 | BaseType::U16 | BaseType::U32 | BaseType::U64)
                 | ValueTypeExt::NumericHole,
             ) => {}
+            // NOTE - a reversed range would be emitted as a range pattern that rustc rejects (E0030)
+            (Pattern::ZRange(bounds), _) if bounds.min > bounds.max => {
+                return Err(anyhow!(
+                    "invalid range pattern: {}..={} (min exceeds max)",
+                    bounds.min,
+                    bounds.max
+                ));
+            }
             (Pattern::ZConst(..) | Pattern::ZRange(..), t) if t.is_numeric() => {}
             (Pattern::Tuple(ps), ValueTypeExt::Tuple(ts)) if ps.len() == ts.len() => {
                 for (p, t) in Iterator::zip(ps.iter(), ts.iter()) {
@@ -442,7 +458,10 @@ impl Pattern {
 
 #[cfg(test)]
 mod tests {
-    use crate::helper::{bind, compute, expr_destruct, variant};
+    use crate::helper::{
+        bind, chain, compute, expr_destruct, expr_match, fmt_match, i8, var, variant,
+    };
+    use crate::numeric::core::{Bounds as NumBounds, Number};
     use crate::{Bounds, Expr, FormatModule, Pattern};
 
     fn register(value: Expr, pattern: Pattern) {
@@ -507,5 +526,55 @@ mod tests {
             &Bounds::new(0, u32::MAX as usize),
             BaseType::U32
         ));
+    }
+
+    /// `ZRange` from `min` to `max`, built directly so that no constructor checks the bounds.
+    fn raw_z_range(min: i32, max: i32) -> Pattern {
+        Pattern::ZRange(NumBounds::new(Number::from(min), Number::from(max)))
+    }
+
+    #[test]
+    #[should_panic(expected = "invalid range: 0..-128")]
+    fn z_range_rejects_reversed_bounds() {
+        Pattern::z_range(0, -128);
+    }
+
+    #[test]
+    #[should_panic(expected = "invalid range pattern: 0..=-128")]
+    fn reversed_z_range_in_format_match_is_rejected_at_registration() {
+        let mut module = FormatModule::new();
+        let format = chain(
+            i8(),
+            "n",
+            fmt_match(var("n"), [(raw_z_range(0, -128), compute(Expr::U8(0)))]),
+        );
+        module.define_format("test.reversed_zrange", format);
+    }
+
+    #[test]
+    #[should_panic(expected = "invalid range pattern: 0..=-128")]
+    fn reversed_z_range_in_expr_match_is_rejected_at_registration() {
+        let mut module = FormatModule::new();
+        let expr = expr_match(
+            var("n"),
+            [
+                (raw_z_range(0, -128), Expr::U8(0)),
+                (Pattern::Wildcard, Expr::U8(1)),
+            ],
+        );
+        module.define_format("test.reversed_zrange", chain(i8(), "n", compute(expr)));
+    }
+
+    #[test]
+    fn single_value_z_range_is_accepted() {
+        let mut module = FormatModule::new();
+        let expr = expr_match(
+            var("n"),
+            [
+                (Pattern::z_range(-1, -1), Expr::U8(0)),
+                (Pattern::Wildcard, Expr::U8(1)),
+            ],
+        );
+        module.define_format("test.zrange", chain(i8(), "n", compute(expr)));
     }
 }
